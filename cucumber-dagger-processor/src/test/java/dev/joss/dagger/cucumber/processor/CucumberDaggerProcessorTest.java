@@ -346,6 +346,97 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
+  void parameterizedScenarioScopeBindingsAreLeftOutOfClassKeyedDispatch() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.ChildModule.class, test.DirectModule.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.BaseModule",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public abstract class BaseModule<T> {",
+                "  @Provides @ScenarioScope T provide() { return create(); }",
+                "  abstract T create();",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.ChildModule",
+                "package test;",
+                "import dagger.Module;",
+                "import java.util.ArrayList;",
+                "import java.util.List;",
+                "@Module",
+                "public class ChildModule extends BaseModule<List<String>> {",
+                "  @Override List<String> create() { return new ArrayList<>(); }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.DirectModule",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import java.util.HashMap;",
+                "import java.util.Map;",
+                "@Module",
+                "public class DirectModule {",
+                "  @Provides @ScenarioScope",
+                "  static Map<String, Integer> provide() { return new HashMap<>(); }",
+                "}"));
+
+    // Compilation includes the generated sources, so an invalid List<String>.class would fail it.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("List<String>");
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("Map<String, Integer>");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedModule")
+        .contentsAsUtf8String()
+        .contains("ChildModule.class");
+  }
+
+  @Test
+  void parameterizedRootProvisionMethodsAreLeftOutOfClassKeyedDispatch() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "import java.util.List;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {})",
+                "public interface AppComponent {",
+                "  List<String> names();",
+                "  String[] tags();",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("List<String>");
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .contains("String[].class");
+  }
+
+  @Test
   void stepDefsWithSameSimpleNameInDifferentPackagesGetUniqueProvisionMethods() {
     Compilation compilation =
         compile(

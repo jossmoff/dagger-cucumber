@@ -34,6 +34,10 @@ Feature: Qualified @ScenarioScope bindings
     When I increment the generic counter
     Then the generic counter is 1
 
+  Scenario: A parameterized binding inherited from a generic superclass is scenario-scoped
+    When I add the note "first"
+    Then the notes are 1 long
+
   Scenario: A @Binds inherited from an interface is scenario-scoped
     When I increment the secondary counter
     Then the interface alias counter is 1
@@ -50,3 +54,4 @@ Feature: Qualified @ScenarioScope bindings
     And the inherited counters are 0
     And the generic counter is 0
     And the interface alias counter is 0
+    And the notes are 0 long

@@ -1,5 +1,7 @@
 package dev.joss.dagger.cucumber.processor;
 
+import com.palantir.javapoet.ArrayTypeName;
+import com.palantir.javapoet.ClassName;
 import com.palantir.javapoet.TypeName;
 import dev.joss.dagger.cucumber.processor.pipeline.ProcessingStep;
 import dev.joss.dagger.cucumber.processor.pipeline.StepResult;
@@ -82,9 +84,14 @@ final class BuildProcessingModelStep
 
     if (hasErrors) return StepResult.failed();
 
+    // Parameterized bindings (e.g. List<String>) stay injectable through Dagger, but have no class
+    // literal for the Class<?>-keyed resolver dispatch, so they get no provision method.
+    scopedProvisionMethods.keySet().removeIf(type -> !hasClassLiteral(type));
+
     // Collect abstract zero-argument provision methods on the root component interface for
     // resolveRoot dispatch in GeneratedComponentResolver. Qualified provision methods are skipped:
     // the Class<?>-keyed dispatch cannot tell them apart from an unqualified binding of that type.
+    // Parameterized return types are skipped too, as they have no class literal.
     Map<TypeName, String> rootProvisionMethods = new LinkedHashMap<>();
     for (Element member :
         ctx.processingEnv.getElementUtils().getAllMembers(input.rootComponent())) {
@@ -96,8 +103,9 @@ final class BuildProcessingModelStep
       TypeElement declaringType = (TypeElement) method.getEnclosingElement();
       if (declaringType.getQualifiedName().contentEquals("java.lang.Object")) continue;
       if (isQualified(ctx, method)) continue;
-      rootProvisionMethods.put(
-          TypeName.get(method.getReturnType()), method.getSimpleName().toString());
+      TypeName returnType = TypeName.get(method.getReturnType());
+      if (!hasClassLiteral(returnType)) continue;
+      rootProvisionMethods.put(returnType, method.getSimpleName().toString());
     }
 
     List<AnnotationMirror> scopeAnnotations =
@@ -122,6 +130,17 @@ final class BuildProcessingModelStep
             scopeAnnotations,
             rootProvisionMethods,
             input.componentBuilder()));
+  }
+
+  /**
+   * Returns {@code true} if {@code type} can be written as a class literal ({@code X.class}) in the
+   * generated resolver dispatch: a class, primitive or array of those, but not a parameterized
+   * type, type variable or wildcard.
+   */
+  static boolean hasClassLiteral(TypeName type) {
+    TypeName component = type;
+    while (component instanceof ArrayTypeName array) component = array.componentType();
+    return component instanceof ClassName || component.isPrimitive();
   }
 
   /**

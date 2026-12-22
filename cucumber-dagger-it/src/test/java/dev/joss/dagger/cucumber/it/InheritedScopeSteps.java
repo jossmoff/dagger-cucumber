@@ -6,6 +6,7 @@ import io.cucumber.java.en.Then;
 import io.cucumber.java.en.When;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -21,6 +22,7 @@ public final class InheritedScopeSteps {
   private final AtomicLong generic;
   private final ScopedCounter secondary;
   private final ScopedCounter interfaceAlias;
+  private final List<String> notes;
 
   @Inject
   public InheritedScopeSteps(
@@ -29,13 +31,25 @@ public final class InheritedScopeSteps {
       @Named("greeting") String greeting,
       AtomicLong generic,
       @Named("secondary") ScopedCounter secondary,
-      @Named("interfaceAlias") ScopedCounter interfaceAlias) {
+      @Named("interfaceAlias") ScopedCounter interfaceAlias,
+      List<String> notes) {
     this.inheritedMethod = inheritedMethod;
     this.inheritedInclude = inheritedInclude;
     this.greeting = greeting;
     this.generic = generic;
     this.secondary = secondary;
     this.interfaceAlias = interfaceAlias;
+    this.notes = notes;
+  }
+
+  @When("I add the note {string}")
+  public void iAddTheNote(String note) {
+    notes.add(note);
+  }
+
+  @Then("the notes are {int} long")
+  public void theNotesAre(int expected) {
+    assertThat(notes).hasSize(expected);
   }
 
   @When("I increment the generic counter")
