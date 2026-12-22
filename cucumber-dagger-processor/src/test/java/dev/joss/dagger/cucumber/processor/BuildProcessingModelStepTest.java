@@ -531,7 +531,7 @@ class BuildProcessingModelStepTest {
     SplitModule split = split(model, "OuterModule");
     assertThat(split.rootMethods()).isEmpty();
     assertThat(names(split.scenarioMethods())).containsExactly("provide");
-    assertThat(model.additionalRootModules())
+    assertThat(split.rootIncludes())
         .extracting(m -> m.getSimpleName().toString())
         .containsExactly("InnerModule");
   }
@@ -569,7 +569,7 @@ class BuildProcessingModelStepTest {
     assertThat(model.splitModules())
         .extracting(m -> m.module().getSimpleName().toString())
         .containsExactly("ScopedModule");
-    assertThat(model.additionalRootModules())
+    assertThat(split(model, "ScopedModule").rootIncludes())
         .extracting(m -> m.getSimpleName().toString())
         .containsExactly("SharedModule");
     assertThat(model.userScopedModules()).isEmpty();
@@ -614,9 +614,17 @@ class BuildProcessingModelStepTest {
         .containsExactly("OuterModule", "InnerModule");
     assertThat(names(split(model, "OuterModule").rootMethods())).containsExactly("provideCount");
     assertThat(names(split(model, "InnerModule").scenarioMethods())).containsExactly("provide");
-    assertThat(model.userScopedModules())
+    // Included modules hang off the generated halves of the module that includes them.
+    SplitModule outer = split(model, "OuterModule");
+    assertThat(outer.listed()).isTrue();
+    assertThat(split(model, "InnerModule").listed()).isFalse();
+    assertThat(outer.scenarioIncludes())
         .extracting(m -> m.getSimpleName().toString())
         .containsExactly("ScenarioOnlyModule");
+    assertThat(outer.splitIncludes())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("InnerModule");
+    assertThat(model.userScopedModules()).isEmpty();
     assertThat(model.scopedProvisionMethods().values())
         .containsExactlyInAnyOrder("testSomeService", "javaLangLong");
   }
@@ -1098,6 +1106,94 @@ class BuildProcessingModelStepTest {
 
     assertThat(compilation).succeeded();
     assertThat(captured.get().isFailed()).isFalse();
+  }
+
+  @Test
+  void builderSetterInheritedFromGenericInterfaceIsResolved() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        StepTestSupport.compile(
+            ctx -> {
+              TypeElement root =
+                  ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent");
+              TypeElement builder =
+                  ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent.Builder");
+              CollectedStepDefs input =
+                  new CollectedStepDefs(root, "test", new LinkedHashMap<>(), builder);
+              captured.set(new BuildProcessingModelStep().execute(ctx, input));
+            },
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Helper",
+                "package test;",
+                "public class Helper {",
+                "  @jakarta.inject.Inject Helper(SomeService service) {}",
+                "}"),
+            source(
+                "test.BaseBuilder",
+                "package test;",
+                "public interface BaseBuilder<T, B> {",
+                "  @dagger.BindsInstance B value(T value);",
+                "}"),
+            module(
+                "SomeModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SomeModule {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides @Singleton static Integer provideCount(Helper helper) { return 1; }",
+                "}"),
+            source(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.SomeModule.class})",
+                "public interface AppComponent {",
+                "  @Component.Builder interface Builder extends BaseBuilder<Helper, Builder> {",
+                "    AppComponent build();",
+                "  }",
+                "}"));
+
+    // The inherited setter binds Helper (not T), so the singleton's Helper is the bound instance.
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+  }
+
+  @Test
+  void optionalProviderFormsMatchScenarioOnlyOptionalDeclaration() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Provider; import jakarta.inject.Singleton;",
+                "import java.util.Optional;",
+                "@Module(includes = ScenarioOnlyModule.class)",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides static Character provideUser(Optional<Provider<Long>> value) {",
+                "    return 'c';",
+                "  }",
+                "}"),
+            module(
+                "ScenarioOnlyModule",
+                "import dagger.BindsOptionalOf;",
+                "@Module",
+                "public abstract class ScenarioOnlyModule {",
+                "  @BindsOptionalOf abstract Long optionalLong();",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "MixedModule");
+    assertThat(names(split.scenarioMethods())).containsExactly("provideUser");
   }
 
   private static SplitModule split(ProcessingModel model, String simpleName) {

@@ -5,6 +5,7 @@ import com.palantir.javapoet.ClassName;
 import com.palantir.javapoet.CodeBlock;
 import com.palantir.javapoet.JavaFile;
 import com.palantir.javapoet.MethodSpec;
+import com.palantir.javapoet.ParameterSpec;
 import com.palantir.javapoet.ParameterizedTypeName;
 import com.palantir.javapoet.TypeName;
 import com.palantir.javapoet.TypeSpec;
@@ -19,10 +20,14 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
 import javax.tools.FileObject;
@@ -106,8 +111,10 @@ final class CucumberDaggerGenerator {
     List<ClassName> scenarioModules = new ArrayList<>();
     model.userScopedModules().forEach(m -> scenarioModules.add(ClassName.get(m)));
     for (SplitModule split : model.splitModules()) {
-      ClassName scenarioBindings = SplitModuleGenerator.scenarioBindingsName(split);
-      if (scenarioBindings != null) scenarioModules.add(scenarioBindings);
+      // Split modules included by another split module are reached through its halves.
+      if (split.listed()) {
+        scenarioModules.add(SplitModuleGenerator.scenarioBindingsName(split.module()));
+      }
     }
     if (!scenarioModules.isEmpty()) {
       CodeBlock.Builder includes = CodeBlock.builder().add("{");
@@ -358,10 +365,8 @@ final class CucumberDaggerGenerator {
           && excludedModuleNames.contains(moduleElement.getQualifiedName().toString())) continue;
       rootModules.add(TypeName.get(moduleMirror));
     }
-    model.additionalRootModules().forEach(m -> rootModules.add(ClassName.get(m)));
     for (SplitModule split : model.splitModules()) {
-      ClassName rootBindings = SplitModuleGenerator.rootBindingsName(split);
-      if (rootBindings != null) rootModules.add(rootBindings);
+      if (split.listed()) rootModules.add(SplitModuleGenerator.rootBindingsName(split.module()));
     }
     rootModules.add(cucumberDaggerModuleName);
 
@@ -431,22 +436,102 @@ final class CucumberDaggerGenerator {
         return;
       }
       TypeSpec wrapperBuilderInterface =
-          TypeSpec.interfaceBuilder("Builder")
-              .addAnnotation(
-                  AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder")).build())
-              .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-              .addSuperinterface(userBuilderName)
-              .addMethod(
-                  MethodSpec.methodBuilder(terminalMethodName)
-                      .addAnnotation(Override.class)
-                      .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-                      .returns(wrapperName)
-                      .build())
-              .build();
+          hasSplitModuleSetter(model)
+              ? standaloneBuilder(model, wrapperName)
+              : TypeSpec.interfaceBuilder("Builder")
+                  .addAnnotation(
+                      AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder"))
+                          .build())
+                  .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                  .addSuperinterface(userBuilderName)
+                  .addMethod(
+                      MethodSpec.methodBuilder(terminalMethodName)
+                          .addAnnotation(Override.class)
+                          .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                          .returns(wrapperName)
+                          .build())
+                  .build();
       builder.addType(wrapperBuilderInterface);
     }
 
     writeJavaFile(model.rootPackage(), builder.build(), model.rootComponent());
+  }
+
+  /**
+   * Returns {@code true} if the user's {@code @Component.Builder} has a setter for a module that is
+   * split. The wrapper never installs that module, so Dagger would reject the inherited setter.
+   */
+  private boolean hasSplitModuleSetter(ProcessingModel model) {
+    for (ExecutableElement method : builderMethods(model.componentBuilder())) {
+      if (splitModuleParameter(model, method)) return true;
+    }
+    return false;
+  }
+
+  private boolean splitModuleParameter(ProcessingModel model, ExecutableElement method) {
+    if (method.getParameters().size() != 1) return false;
+    Element parameterType =
+        processingEnv.getTypeUtils().asElement(method.getParameters().getFirst().asType());
+    return model.splitModules().stream().anyMatch(split -> split.module().equals(parameterType));
+  }
+
+  /** Returns the abstract methods of a builder interface, including inherited ones. */
+  private List<ExecutableElement> builderMethods(TypeElement componentBuilder) {
+    List<ExecutableElement> methods = new ArrayList<>();
+    for (Element member : processingEnv.getElementUtils().getAllMembers(componentBuilder)) {
+      if (member.getKind() == ElementKind.METHOD
+          && member.getModifiers().contains(Modifier.ABSTRACT)) {
+        methods.add((ExecutableElement) member);
+      }
+    }
+    return methods;
+  }
+
+  /**
+   * Generates a wrapper builder that does not extend the user's builder: it copies every method of
+   * the user's builder except setters for split modules, which the wrapper never installs (they are
+   * created by the generated module-instance provider instead). Setters return this builder and the
+   * terminal method returns the wrapper component.
+   */
+  private TypeSpec standaloneBuilder(ProcessingModel model, ClassName wrapperName) {
+    ClassName builderName = wrapperName.nestedClass("Builder");
+    TypeMirror rootComponentType = model.rootComponent().asType();
+    DeclaredType userBuilderType = (DeclaredType) model.componentBuilder().asType();
+    TypeSpec.Builder standalone =
+        TypeSpec.interfaceBuilder("Builder")
+            .addAnnotation(
+                AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder")).build())
+            .addModifiers(Modifier.PUBLIC, Modifier.STATIC);
+    for (ExecutableElement method : builderMethods(model.componentBuilder())) {
+      if (splitModuleParameter(model, method)) continue;
+      ExecutableType methodType =
+          (ExecutableType) processingEnv.getTypeUtils().asMemberOf(userBuilderType, method);
+      boolean terminal =
+          method.getParameters().isEmpty()
+              && processingEnv
+                  .getTypeUtils()
+                  .isAssignable(method.getReturnType(), rootComponentType);
+      MethodSpec.Builder copy =
+          MethodSpec.methodBuilder(method.getSimpleName().toString())
+              .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+              .returns(terminal ? wrapperName : builderName);
+      for (AnnotationMirror annotation : method.getAnnotationMirrors()) {
+        copy.addAnnotation(AnnotationSpec.get(annotation));
+      }
+      for (int i = 0; i < method.getParameters().size(); i++) {
+        VariableElement parameter = method.getParameters().get(i);
+        ParameterSpec.Builder spec =
+            ParameterSpec.builder(
+                TypeName.get(methodType.getParameterTypes().get(i)),
+                parameter.getSimpleName().toString());
+        for (AnnotationMirror annotation : parameter.getAnnotationMirrors()) {
+          spec.addAnnotation(AnnotationSpec.get(annotation));
+        }
+        copy.addParameter(spec.build());
+      }
+      standalone.addMethod(copy.build());
+    }
+    return standalone.build();
   }
 
   /**

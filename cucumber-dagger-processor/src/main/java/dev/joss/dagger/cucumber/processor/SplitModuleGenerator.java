@@ -57,25 +57,14 @@ final class SplitModuleGenerator {
     this.types = processingEnv.getTypeUtils();
   }
 
-  /**
-   * Returns the generated root-side module for {@code split}, or {@code null} if none is needed.
-   */
-  static ClassName rootBindingsName(SplitModule split) {
-    return split.rootMethods().isEmpty()
-            && !split.needsInstance()
-            && split.subcomponents().isEmpty()
-        ? null
-        : generatedName(split.module(), ROOT_SUFFIX);
+  /** Returns the generated root-side module for a split module. */
+  static ClassName rootBindingsName(TypeElement module) {
+    return generatedName(module, ROOT_SUFFIX);
   }
 
-  /**
-   * Returns the generated scenario-side module for {@code split}, or {@code null} if none is
-   * needed.
-   */
-  static ClassName scenarioBindingsName(SplitModule split) {
-    return split.scenarioMethods().isEmpty()
-        ? null
-        : generatedName(split.module(), SCENARIO_SUFFIX);
+  /** Returns the generated scenario-side module for a split module. */
+  static ClassName scenarioBindingsName(TypeElement module) {
+    return generatedName(module, SCENARIO_SUFFIX);
   }
 
   private static ClassName generatedName(TypeElement module, String suffix) {
@@ -96,32 +85,56 @@ final class SplitModuleGenerator {
 
     if (instanceName != null) generated.add(instanceHolder(split.module(), instanceName));
 
-    ClassName rootName = rootBindingsName(split);
-    if (rootName != null) {
-      TypeSpec.Builder root =
-          bindingsModule(rootName, split.module(), "root wrapper component", split.subcomponents());
-      split.rootMethods().forEach(m -> root.addMethod(delegate(m, split.module(), instanceName)));
-      if (instanceName != null) {
-        root.addMethod(instanceProvider(split, instanceName, instanceScope));
-      }
-      generated.add(root.build());
+    // Includes stay inside the split module's package (or another generated public module), so
+    // package-private included modules remain accessible.
+    List<TypeName> rootIncludes = new ArrayList<>();
+    split.rootIncludes().forEach(m -> rootIncludes.add(ClassName.get(m)));
+    split.splitIncludes().forEach(m -> rootIncludes.add(rootBindingsName(m)));
+    TypeSpec.Builder root =
+        bindingsModule(
+            rootBindingsName(split.module()),
+            split.module(),
+            "root wrapper component",
+            rootIncludes,
+            split.subcomponents());
+    split.rootMethods().forEach(m -> root.addMethod(delegate(m, split.module(), instanceName)));
+    if (instanceName != null) {
+      root.addMethod(instanceProvider(split, instanceName, instanceScope));
     }
+    generated.add(root.build());
 
-    ClassName scenarioName = scenarioBindingsName(split);
-    if (scenarioName != null) {
-      TypeSpec.Builder scenario =
-          bindingsModule(scenarioName, split.module(), "per-scenario subcomponent", List.of());
-      split
-          .scenarioMethods()
-          .forEach(m -> scenario.addMethod(delegate(m, split.module(), instanceName)));
-      generated.add(scenario.build());
-    }
+    List<TypeName> scenarioIncludes = new ArrayList<>();
+    split.scenarioIncludes().forEach(m -> scenarioIncludes.add(ClassName.get(m)));
+    split.splitIncludes().forEach(m -> scenarioIncludes.add(scenarioBindingsName(m)));
+    TypeSpec.Builder scenario =
+        bindingsModule(
+            scenarioBindingsName(split.module()),
+            split.module(),
+            "per-scenario subcomponent",
+            scenarioIncludes,
+            List.of());
+    split
+        .scenarioMethods()
+        .forEach(m -> scenario.addMethod(delegate(m, split.module(), instanceName)));
+    generated.add(scenario.build());
     return generated;
   }
 
   private static TypeSpec.Builder bindingsModule(
-      ClassName name, TypeElement module, String side, List<TypeMirror> subcomponents) {
+      ClassName name,
+      TypeElement module,
+      String side,
+      List<TypeName> includes,
+      List<TypeMirror> subcomponents) {
     AnnotationSpec.Builder moduleAnnotation = AnnotationSpec.builder(DAGGER_MODULE);
+    if (!includes.isEmpty()) {
+      CodeBlock.Builder included = CodeBlock.builder().add("{");
+      for (int i = 0; i < includes.size(); i++) {
+        if (i > 0) included.add(", ");
+        included.add("$T.class", includes.get(i));
+      }
+      moduleAnnotation.addMember("includes", included.add("}").build());
+    }
     if (!subcomponents.isEmpty()) {
       CodeBlock.Builder declared = CodeBlock.builder().add("{");
       for (int i = 0; i < subcomponents.size(); i++) {
@@ -182,7 +195,7 @@ final class SplitModuleGenerator {
         instanceName,
         TypeName.get(split.module().asType()),
         String.join(", ", arguments));
-    return method.build();
+    return method.varargs(constructor.isVarArgs()).build();
   }
 
   /** Generates the delegate for one binding method of the split module. */
@@ -193,13 +206,15 @@ final class SplitModuleGenerator {
         MethodSpec.methodBuilder(original.getSimpleName().toString())
             .addModifiers(Modifier.PUBLIC)
             .returns(TypeName.get(memberType.getReturnType()));
+    // Applied after the parameters are added: javapoet requires the last one to be an array.
+    boolean varargs = original.isVarArgs();
     copyAnnotations(original).forEach(method::addAnnotation);
     memberType.getThrownTypes().forEach(t -> method.addException(TypeName.get(t)));
 
     if (original.getModifiers().contains(Modifier.ABSTRACT)) {
       method.addModifiers(Modifier.ABSTRACT);
       addParameters(method, original, memberType);
-      return method.build();
+      return method.varargs(varargs).build();
     }
 
     method.addModifiers(Modifier.STATIC);
@@ -216,7 +231,7 @@ final class SplitModuleGenerator {
             : CodeBlock.of("$L.get()", instanceParameter);
     method.addStatement(
         "return $L.$L($L)", target, original.getSimpleName(), String.join(", ", arguments));
-    return method.build();
+    return method.varargs(varargs).build();
   }
 
   /**

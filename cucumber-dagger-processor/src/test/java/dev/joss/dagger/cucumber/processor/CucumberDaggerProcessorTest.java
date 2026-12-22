@@ -613,6 +613,143 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
+  void packagePrivateModuleIncludedBySplitModuleStaysBehindGeneratedHalves() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.mixed.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.mixed.SomeService", "package test.mixed;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.mixed.Helper",
+                "package test.mixed;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "@Module",
+                "final class Helper {",
+                "  @Provides static Long provideLong() { return 1L; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.mixed.Mixed",
+                "package test.mixed;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module(includes = Helper.class)",
+                "public class Mixed {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Generated sources are compiled: a Helper.class literal in package test would not compile.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.mixed.Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("includes = {Helper.class}");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .doesNotContain("Helper");
+  }
+
+  @Test
+  void builderSetterForSplitModuleIsDroppedFromWrapperBuilder() throws Exception {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.BindsInstance;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "import jakarta.inject.Named;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {",
+                "  @Component.Builder interface Builder {",
+                "    Builder mixed(Mixed module);",
+                "    @BindsInstance Builder name(@Named(\"n\") String name);",
+                "    AppComponent build();",
+                "  }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Named;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  private final String prefix;",
+                "  Mixed(@Named(\"n\") String prefix) { this.prefix = prefix; }",
+                "  @Provides @Singleton Integer provideCount() { return prefix.length(); }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    String wrapper =
+        compilation
+            .generatedSourceFile("test.GeneratedCucumberAppComponent")
+            .orElseThrow()
+            .getCharContent(true)
+            .toString();
+    org.assertj.core.api.Assertions.assertThat(wrapper)
+        .doesNotContain("extends AppComponent.Builder")
+        .doesNotContain("mixed(")
+        .contains("@BindsInstance")
+        .contains("Builder name(@Named(\"n\") String name)")
+        .contains("GeneratedCucumberAppComponent build()");
+  }
+
+  @Test
+  void varargsBindingsKeepVarargsInDelegates() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  @SafeVarargs @Provides @Singleton",
+                "  static String provideJoined(String... parts) { return \"\"; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Generated sources are compiled: @SafeVarargs on a non-varargs delegate would not compile.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("...");
+  }
+
+  @Test
   void stepDefsWithSameSimpleNameInDifferentPackagesGetUniqueProvisionMethods() {
     Compilation compilation =
         compile(

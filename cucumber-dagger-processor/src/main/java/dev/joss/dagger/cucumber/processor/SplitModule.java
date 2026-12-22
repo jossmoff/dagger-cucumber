@@ -19,13 +19,26 @@ import javax.lang.model.type.TypeMirror;
  *     null} if the module has no instance {@code @Provides} methods
  * @param subcomponents the {@code @Module(subcomponents = ...)} declared by the module or its
  *     superclasses, kept on the generated root-side module
+ * @param listed whether the module is listed on the root component itself, rather than included by
+ *     another split module
+ * @param rootIncludes modules it includes that stay on the root, unchanged; included from the
+ *     generated root-side module, which lives in the same package and so can reach package-private
+ *     modules
+ * @param scenarioIncludes modules it includes that go to the scenario component, unchanged;
+ *     included from the generated scenario-side module
+ * @param splitIncludes modules it includes that are split in turn; their generated halves are
+ *     included from the matching halves of this module
  */
 record SplitModule(
     TypeElement module,
     List<ExecutableElement> rootMethods,
     List<ExecutableElement> scenarioMethods,
     ExecutableElement constructor,
-    List<TypeMirror> subcomponents) {
+    List<TypeMirror> subcomponents,
+    boolean listed,
+    List<TypeElement> rootIncludes,
+    List<TypeElement> scenarioIncludes,
+    List<TypeElement> splitIncludes) {
 
   /** Returns {@code true} if the module has instance {@code @Provides} methods. */
   boolean needsInstance() {

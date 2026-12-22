@@ -51,7 +51,6 @@ final class ModuleLayout {
   /** Result of {@link #build}. */
   record Result(
       List<TypeElement> scenarioModules,
-      List<TypeElement> additionalRootModules,
       List<SplitModule> splitModules,
       Map<TypeName, String> scopedProvisionMethods,
       boolean failed) {}
@@ -70,6 +69,8 @@ final class ModuleLayout {
   private final Set<TypeElement> additionalRootModules = new LinkedHashSet<>();
   private final Set<TypeElement> splitModules = new LinkedHashSet<>();
   private final Set<TypeElement> rootListedModules = new LinkedHashSet<>();
+  private final Set<TypeElement> listedScenarioModules = new LinkedHashSet<>();
+  private final Set<TypeElement> listedSplitModules = new LinkedHashSet<>();
   private final Map<TypeName, String> scopedProvisionMethods = new LinkedHashMap<>();
   private boolean failed = false;
 
@@ -85,13 +86,12 @@ final class ModuleLayout {
     ModuleLayout layout = new ModuleLayout(ctx);
     for (TypeMirror listed : listedModules) {
       if (ctx.processingEnv.getTypeUtils().asElement(listed) instanceof TypeElement module) {
-        layout.place(module);
+        layout.place(module, /* listed= */ true);
       }
     }
     List<SplitModule> splits = layout.planSplits(componentBuilder);
     return new Result(
-        List.copyOf(layout.scenarioModules),
-        List.copyOf(layout.additionalRootModules),
+        List.copyOf(layout.listedScenarioModules),
         splits,
         layout.scopedProvisionMethods,
         layout.failed);
@@ -101,11 +101,18 @@ final class ModuleLayout {
   // Classification
   // ---------------------------------------------------------------------------------------------
 
-  /** Places a module reached from the root, or from the {@code includes} of a split module. */
-  private void place(TypeElement module) {
+  /**
+   * Places a module listed on the root component, or included by a split module ({@code listed}
+   * {@code false}). Modules included by a split module are installed through its generated halves.
+   */
+  private void place(TypeElement module, boolean listed) {
     switch (kind(module)) {
-      case ROOT -> rootListedModules.add(module);
+      case ROOT -> {
+        if (listed) rootListedModules.add(module);
+        else additionalRootModules.add(module);
+      }
       case SCENARIO -> {
+        if (listed) listedScenarioModules.add(module);
         if (scenarioModules.add(module)) {
           for (TypeElement member : moduleTree(ctx, module)) {
             for (ExecutableElement method : bindingMethods(ctx, member)) {
@@ -115,14 +122,9 @@ final class ModuleLayout {
         }
       }
       case SPLIT -> {
+        if (listed) listedSplitModules.add(module);
         if (splitModules.add(module)) {
-          for (TypeElement included : directIncludes(module)) {
-            if (kind(included) == Kind.ROOT) {
-              additionalRootModules.add(included);
-            } else {
-              place(included);
-            }
-          }
+          for (TypeElement included : directIncludes(module)) place(included, /* listed= */ false);
         }
       }
     }
@@ -167,10 +169,13 @@ final class ModuleLayout {
    * @param key the exact key requested (after unwrapping {@code Provider} and {@code Lazy})
    * @param collectionKey the multibinding key it would match, with {@code Map<K, Provider<V>>}
    *     normalised to {@code Map<K, V>}, or {@code null} if it is not a {@code Set} or {@code Map}
+   * @param optionalKey for {@code Optional<X>}, the {@code Optional<T>} declaration key it would
+   *     match, with {@code Provider}/{@code Lazy} unwrapped from {@code X}; otherwise {@code null}
    * @param type the requested type
    * @param qualified whether the request carries a qualifier
    */
-  private record Dependency(String key, String collectionKey, TypeMirror type, boolean qualified) {}
+  private record Dependency(
+      String key, String collectionKey, String optionalKey, TypeMirror type, boolean qualified) {}
 
   /** One binding method of one split module (a method inherited by two modules is two sites). */
   private record Site(TypeElement module, ExecutableElement method) {}
@@ -299,13 +304,27 @@ final class ModuleLayout {
         constructor = instanceConstructor(module);
         if (constructor != null) reportScenarioDependency(constructor, module);
       }
+      List<TypeElement> rootIncludes = new ArrayList<>();
+      List<TypeElement> scenarioIncludes = new ArrayList<>();
+      List<TypeElement> splitIncludes = new ArrayList<>();
+      for (TypeElement included : new LinkedHashSet<>(directIncludes(module))) {
+        switch (kind(included)) {
+          case ROOT -> rootIncludes.add(included);
+          case SCENARIO -> scenarioIncludes.add(included);
+          case SPLIT -> splitIncludes.add(included);
+        }
+      }
       result.add(
           new SplitModule(
               module,
               List.copyOf(rootSide.get(module)),
               List.copyOf(scenarioSide.get(module)),
               constructor,
-              declaredSubcomponents(module)));
+              declaredSubcomponents(module),
+              listedSplitModules.contains(module),
+              rootIncludes,
+              scenarioIncludes,
+              splitIncludes));
     }
     return result;
   }
@@ -321,8 +340,14 @@ final class ModuleLayout {
       ExecutableElement setter = (ExecutableElement) member;
       if (setter.getParameters().size() != 1) continue;
       VariableElement parameter = setter.getParameters().getFirst();
+      // Resolve against the builder, so a setter inherited from a generic interface gets the
+      // concrete parameter type rather than its type variable.
+      TypeMirror parameterType =
+          ((ExecutableType) types.asMemberOf((DeclaredType) componentBuilder.asType(), setter))
+              .getParameterTypes()
+              .getFirst();
       Element qualified = isQualified(ctx, parameter) ? parameter : setter;
-      explicitKeys.putIfAbsent(key(parameter.asType(), qualified), setter);
+      explicitKeys.putIfAbsent(key(parameterType, qualified), setter);
     }
   }
 
@@ -386,11 +411,13 @@ final class ModuleLayout {
     Element provider = scenarioKeys.get(dependency.key());
     if (provider != null) return provider;
     if (isOptional(dependency.type())) {
+      // An explicit binding matches the exact key; a @BindsOptionalOf declaration also supplies the
+      // Optional<Provider<T>>, Optional<Lazy<T>> and Optional<Provider<Lazy<T>>> forms.
       if (explicitKeys.containsKey(dependency.key())
-          || rootOptionalDeclarations.contains(dependency.key())) {
+          || rootOptionalDeclarations.contains(dependency.optionalKey())) {
         return null;
       }
-      return scenarioOptionalDeclarations.contains(dependency.key())
+      return scenarioOptionalDeclarations.contains(dependency.optionalKey())
           ? types.asElement(dependency.type())
           : null;
     }
@@ -691,8 +718,23 @@ final class ModuleLayout {
     }
     TypeMirror boxedType = boxed(type);
     String collectionKey = isCollection(boxedType) ? key(normalised(boxedType), annotated) : null;
+    String optionalKey = null;
+    if (isOptional(boxedType) && boxedType instanceof DeclaredType optional) {
+      TypeMirror value = optional.getTypeArguments().getFirst();
+      while (value instanceof DeclaredType declared
+          && declared.getTypeArguments().size() == 1
+          && FRAMEWORK_TYPES.contains(rawName(value))) {
+        value = declared.getTypeArguments().getFirst();
+      }
+      TypeElement optionalElement = (TypeElement) optional.asElement();
+      optionalKey = key(types.getDeclaredType(optionalElement, boxed(value)), annotated);
+    }
     return new Dependency(
-        key(boxedType, annotated), collectionKey, boxedType, isQualified(ctx, annotated));
+        key(boxedType, annotated),
+        collectionKey,
+        optionalKey,
+        boxedType,
+        isQualified(ctx, annotated));
   }
 
   private static final Set<String> FRAMEWORK_TYPES =
