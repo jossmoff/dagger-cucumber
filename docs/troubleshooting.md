@@ -8,7 +8,6 @@
 | `GeneratedComponentResolver not found` | Processor not configured or `@CucumberDaggerConfiguration` missing |
 | `Only one @CucumberDaggerConfiguration is allowed` | Two interfaces annotated |
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
-| `Qualified @ScenarioScope provider methods are not currently supported` | `@ScenarioScope` + `@Named` on same method |
 | `has neither a static create() nor a static builder() method` | `dagger-compiler` not configured so Dagger did not generate a component implementation |
 | `Multiple CucumberDaggerComponent factories found` | Two subprojects merged onto one classpath |
 
@@ -76,31 +75,6 @@ public class IntegrationTestConfig {}
 // Correct
 @CucumberDaggerConfiguration
 public interface IntegrationTestConfig {}
-```
-
----
-
-## "Qualified @ScenarioScope provider methods are not currently supported"
-
-```
-error: Qualified @ScenarioScope provider methods are not currently supported
-```
-
-**Cause.** A `@Provides` method combines `@ScenarioScope` with a qualifier like `@Named`.
-
-**Fix.** Remove the qualifier. To distinguish multiple bindings of the same type, introduce a dedicated wrapper type:
-
-```java
-public final class PrimaryBasket {
-    public final Basket basket;
-    public PrimaryBasket(Basket basket) { this.basket = basket; }
-}
-
-@Provides
-@ScenarioScope
-static PrimaryBasket providePrimaryBasket(ApiClient client) {
-    return new PrimaryBasket(new Basket(client));
-}
 ```
 
 ---

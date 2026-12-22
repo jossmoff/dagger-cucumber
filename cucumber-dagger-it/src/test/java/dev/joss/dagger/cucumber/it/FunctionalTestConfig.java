@@ -10,5 +10,5 @@ import jakarta.inject.Singleton;
  */
 @CucumberDaggerConfiguration
 @Singleton
-@Component(modules = {AppModule.class, ScopedModule.class})
+@Component(modules = {AppModule.class, ScopedModule.class, QualifiedScopedModule.class})
 public interface FunctionalTestConfig {}

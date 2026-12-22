@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.JavaFileObjects;
 import dev.joss.dagger.cucumber.processor.pipeline.StepResult;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.lang.model.element.TypeElement;
 import org.junit.jupiter.api.Test;
@@ -121,45 +123,101 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
-  void qualifiedScenarioScopeMethodHaltsAndEmitsError() {
+  void namedScenarioScopeMethodIncludesModuleWithoutProvisionMethod() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 
     Compilation compilation =
-        StepTestSupport.compile(
-            ctx -> {
-              TypeElement root =
-                  ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent");
-              CollectedStepDefs input =
-                  new CollectedStepDefs(root, "test", new LinkedHashMap<>(), null);
-              captured.set(new BuildProcessingModelStep().execute(ctx, input));
-            },
-            JavaFileObjects.forSourceLines(
-                "test.SomeService", "package test;", "public class SomeService {}"),
-            JavaFileObjects.forSourceLines(
-                "test.SomeModule",
-                "package test;",
-                "import dagger.Module;",
-                "import dagger.Provides;",
-                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
-                "import jakarta.inject.Named;",
-                "@Module",
-                "public class SomeModule {",
-                "  @Provides @ScenarioScope @Named(\"foo\")",
-                "  public static SomeService provide() { return new SomeService(); }",
-                "}"),
-            JavaFileObjects.forSourceLines(
-                "test.AppComponent",
-                "package test;",
-                "import dagger.Component;",
-                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
-                "@CucumberDaggerConfiguration",
-                "@Component(modules = {test.SomeModule.class})",
-                "public interface AppComponent {}"));
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named;",
+            "  @Provides @ScenarioScope @Named(\"foo\")",
+            "  public static SomeService provide() { return new SomeService(); }");
 
-    assertThat(compilation)
-        .hadErrorContaining(
-            "Qualified @ScenarioScope provider methods are not currently supported");
-    assertThat(captured.get().isFailed()).isTrue();
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void customQualifiedScenarioScopeMethodIncludesModuleWithoutProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Qualifier;",
+            "  @Qualifier @interface Primary {}",
+            "  @Provides @ScenarioScope @Primary",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void qualifiedAndUnqualifiedScenarioScopeMethodsOfSameTypeYieldOneProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named;",
+            "  @Provides @ScenarioScope @Named(\"foo\")",
+            "  public static SomeService provideFoo() { return new SomeService(); }",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  /**
+   * Compiles {@code test.SomeModule} (with the given import line followed by the given body lines)
+   * registered on a root component, capturing the result of {@link BuildProcessingModelStep}.
+   */
+  private static Compilation compileWithScopedModule(
+      AtomicReference<StepResult<ProcessingModel>> captured,
+      String extraImport,
+      String... moduleBodyLines) {
+    List<String> moduleLines = new ArrayList<>();
+    moduleLines.add("package test;");
+    moduleLines.add("import dagger.Module;");
+    moduleLines.add("import dagger.Provides;");
+    moduleLines.add("import dev.joss.dagger.cucumber.api.ScenarioScope;");
+    moduleLines.add(extraImport);
+    moduleLines.add("@Module");
+    moduleLines.add("public class SomeModule {");
+    moduleLines.addAll(List.of(moduleBodyLines));
+    moduleLines.add("}");
+
+    return StepTestSupport.compile(
+        ctx -> {
+          TypeElement root =
+              ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent");
+          CollectedStepDefs input =
+              new CollectedStepDefs(root, "test", new LinkedHashMap<>(), null);
+          captured.set(new BuildProcessingModelStep().execute(ctx, input));
+        },
+        JavaFileObjects.forSourceLines(
+            "test.SomeService", "package test;", "public class SomeService {}"),
+        JavaFileObjects.forSourceLines("test.SomeModule", moduleLines),
+        JavaFileObjects.forSourceLines(
+            "test.AppComponent",
+            "package test;",
+            "import dagger.Component;",
+            "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+            "@CucumberDaggerConfiguration",
+            "@Component(modules = {test.SomeModule.class})",
+            "public interface AppComponent {}"));
   }
 
   @Test

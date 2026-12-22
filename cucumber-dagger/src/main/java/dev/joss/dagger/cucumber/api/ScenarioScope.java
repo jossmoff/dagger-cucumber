@@ -16,6 +16,10 @@ import java.lang.annotation.Target;
  * that is listed in the root {@code @Component}. The annotation processor includes that module in
  * the generated scoped subcomponent and exposes the return type as a provision method.
  *
+ * <p>Qualified bindings ({@code @Named} or any custom {@code @Qualifier}) are also supported. They
+ * get no provision method, but Dagger injects them wherever the qualified type is requested, for
+ * example in step-definition constructors.
+ *
  * <pre>{@code
  * @Module
  * public class ScenarioModule {

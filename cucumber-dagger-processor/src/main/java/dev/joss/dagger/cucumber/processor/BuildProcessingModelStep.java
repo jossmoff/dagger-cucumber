@@ -14,7 +14,6 @@ import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
-import javax.tools.Diagnostic;
 
 /**
  * Pipeline step 4 - assembles the final {@link ProcessingModel} from the data collected by earlier
@@ -25,8 +24,9 @@ import javax.tools.Diagnostic;
  * <ul>
  *   <li>Scans each module listed in the root {@code @Component} for
  *       {@code @Provides @ScenarioScope} methods and builds scoped provision methods.
- *   <li>Rejects qualified ({@code @Named} etc.) {@code @ScenarioScope} provider methods with a
- *       compile error.
+ *   <li>Includes modules with qualified ({@code @Named} etc.) {@code @ScenarioScope} provider
+ *       methods in the scoped subcomponent without generating a provision method for them; Dagger
+ *       injects those bindings into step-definition constructors directly.
  *   <li>Collects zero-argument provision methods declared on the root component interface for use
  *       in the generated {@code resolveRoot} dispatch.
  *   <li>Copies scope annotations (e.g. {@code @Singleton}) from the root component to the model.
@@ -37,8 +37,6 @@ final class BuildProcessingModelStep
 
   @Override
   public StepResult<ProcessingModel> execute(ProcessingContext ctx, CollectedStepDefs input) {
-
-    boolean hasErrors = false;
 
     // Scan @Component modules for @Provides @ScenarioScope methods
     Map<TypeName, String> scopedProvisionMethods = new LinkedHashMap<>();
@@ -59,20 +57,17 @@ final class BuildProcessingModelStep
         if (!ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerProvides)) continue;
         if (!ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.scenarioScope)) continue;
 
+        isUserScopedModule = true;
+
+        // Qualified bindings are reachable by Dagger via step-definition @Inject constructors.
+        // They need no provision method (an unqualified one would be a missing binding) and
+        // cannot be addressed by the Class<?>-keyed resolver dispatch anyway.
         if (!ctx.annotationUtils
             .findMetaAnnotated(method.getAnnotationMirrors(), ctx.knownTypes.jakartaQualifier)
             .isEmpty()) {
-          ctx.messager()
-              .printMessage(
-                  Diagnostic.Kind.ERROR,
-                  "Qualified @ScenarioScope provider methods are not currently supported: "
-                      + method.getSimpleName(),
-                  method);
-          hasErrors = true;
           continue;
         }
 
-        isUserScopedModule = true;
         TypeName returnTypeName = TypeName.get(method.getReturnType());
         TypeElement returnTypeElement =
             (TypeElement) ctx.processingEnv.getTypeUtils().asElement(method.getReturnType());
@@ -84,8 +79,6 @@ final class BuildProcessingModelStep
       }
       if (isUserScopedModule) userScopedModules.add(moduleElement);
     }
-
-    if (hasErrors) return StepResult.failed();
 
     // Collect abstract zero-argument provision methods on the root component interface for
     // resolveRoot dispatch in GeneratedComponentResolver.

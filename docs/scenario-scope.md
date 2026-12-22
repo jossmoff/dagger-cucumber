@@ -65,10 +65,32 @@ cucumber.execution.parallel.config.fixed.parallelism=4
 
 **`ObjectFactoryHolder` constraint:** `ObjectFactoryHolder` is a single-JVM-wide registry. It holds a reference to the single `DaggerObjectFactory` that Cucumber creates via the `ObjectFactory` SPI — there is always exactly one factory per test run. Parallel scenarios all share this factory, which is safe because the per-scenario state is in `ThreadLocal` fields. Do not attempt to run multiple independent Cucumber suites in the same JVM concurrently.
 
+## Qualified bindings
+
+Use a qualifier (`@Named` or your own `@Qualifier`) to provide several scenario-scoped bindings of the same type:
+
+```java
+@Provides @ScenarioScope @Named("primary")
+static Basket providePrimaryBasket(PriceList priceList) { return new Basket(priceList); }
+
+@Provides @ScenarioScope @Named("secondary")
+static Basket provideSecondaryBasket(PriceList priceList) { return new Basket(priceList); }
+```
+
+Inject them with the matching qualifier:
+
+```java
+public final class BasketSteps {
+    @Inject
+    public BasketSteps(@Named("primary") Basket primary, @Named("secondary") Basket secondary) { ... }
+}
+```
+
+Each qualified binding is a separate per-scenario instance, shared by every injection site in that scenario. Qualified bindings are wired by Dagger into step-definition constructors and other bindings. Cucumber never looks them up by class, so they get no provision method on the generated scoped component.
+
 ## Constraints
 
 | Constraint | Detail |
 |---|---|
-| No qualifiers | `@ScenarioScope` + `@Named` on the same method → compile error |
 | Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` methods |
 | One suite per JVM | Running multiple independent Cucumber test runs concurrently in the same JVM is not supported (`ObjectFactoryHolder` is a JVM-wide singleton) |

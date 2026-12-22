@@ -40,7 +40,7 @@ static Basket provideBasket(PriceList priceList) {
 | Rule | Detail |
 |---|---|
 | Method-level only | Class-level `@ScenarioScope` has no effect |
-| No qualifiers | `@ScenarioScope` + `@Named` → compile error |
+| Qualifiers | `@ScenarioScope` + `@Named` (or any `@Qualifier`) is supported; inject the qualified type into step-definition constructors |
 | Lifecycle | New instance per scenario; same instance at all injection sites within a scenario |
 
 ## @Component.Builder and @BindsInstance
@@ -112,4 +112,4 @@ Example: root component in `com.example.tests` → discovers `com.example.tests`
 | `@ScenarioScope` | Scenario | `@Provides @ScenarioScope static Basket provide(...)` |
 | `@Component.Builder` | Root | Inner `Builder` with `@Nullable @BindsInstance` params |
 
-Qualified `@ScenarioScope` bindings (`@ScenarioScope` + `@Named`) are not supported.
+Qualified `@ScenarioScope` bindings (`@ScenarioScope` + `@Named` or a custom `@Qualifier`) are supported. See [Scenario scope](scenario-scope.md#qualified-bindings).
