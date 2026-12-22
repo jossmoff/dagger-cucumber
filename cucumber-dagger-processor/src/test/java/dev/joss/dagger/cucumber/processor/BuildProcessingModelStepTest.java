@@ -1233,7 +1233,7 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
-  void rootModuleNeedingTheScenarioAlreadyInstalledByAScenarioModuleIsLeftOffTheRootSide() {
+  void rootModuleNeedingTheScenarioThatAScenarioModuleAlsoInstallsIsReported() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 
     Compilation compilation =
@@ -1262,14 +1262,11 @@ class BuildProcessingModelStepTest {
                 "  @Provides static Long provideReceipt(SomeService service) { return 1L; }",
                 "}"));
 
-    assertThat(compilation).succeeded();
-    ProcessingModel model = captured.get().value();
-    SplitModule mixed = split(model, "MixedModule");
-    assertThat(mixed.rootIncludes()).isEmpty();
-    assertThat(mixed.splitIncludes()).isEmpty();
-    assertThat(model.splitModules())
-        .extracting(m -> m.module().getSimpleName().toString())
-        .containsExactly("MixedModule");
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.ReceiptModule is included by a module that mixes @ScenarioScope with"
+                + " other scopes, and its binding provideReceipt() needs a per-scenario binding,"
+                + " but a scenario module also installs it");
   }
 
   @Test
@@ -1292,9 +1289,8 @@ class BuildProcessingModelStepTest {
 
     assertThat(compilation)
         .hadErrorContaining(
-            "Module test.MixedModule mixes @ScenarioScope with other scopes, so cucumber-dagger"
-                + " splits it, but its @Module(includes = ...) names a class that does not exist"
-                + " yet");
+            "Module test.MixedModule is split between the root and per-scenario components, but"
+                + " its @Module(includes = ...) names a class that does not exist yet");
   }
 
   @Test
@@ -1471,6 +1467,165 @@ class BuildProcessingModelStepTest {
                 "}"));
 
     assertThat(compilation).hadErrorContaining("(by ScenarioOnlyModule.optionalLong())");
+  }
+
+  @Test
+  void nestedRootModuleNeedingTheScenarioIsSplitWithItsIncludePath() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module(includes = MiddleModule.class)",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "MiddleModule",
+                "@Module(includes = LinesModule.class)",
+                "public class MiddleModule {}"),
+            module(
+                "LinesModule",
+                "@Module",
+                "public class LinesModule {",
+                "  @Provides static Long provideLines(SomeService service) { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(split(model, "MixedModule").splitIncludes())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("MiddleModule");
+    assertThat(split(model, "MiddleModule").splitIncludes())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("LinesModule");
+    assertThat(names(split(model, "LinesModule").scenarioMethods()))
+        .containsExactly("provideLines");
+  }
+
+  @Test
+  void everyModuleOnAnIncludePathToASplitRootModuleIsSplit() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module(includes = {YModule.class, LinesModule.class})",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module("YModule", "@Module(includes = XModule.class)", "public class YModule {}"),
+            module("XModule", "@Module(includes = LinesModule.class)", "public class XModule {}"),
+            module(
+                "LinesModule",
+                "@Module",
+                "public class LinesModule {",
+                "  @Provides static Long provideLines(SomeService service) { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().value().splitModules())
+        .extracting(m -> m.module().getSimpleName().toString())
+        .containsExactlyInAnyOrder("MixedModule", "YModule", "XModule", "LinesModule");
+    for (SplitModule split : captured.get().value().splitModules()) {
+      assertThat(split.rootIncludes()).isEmpty();
+    }
+  }
+
+  @Test
+  void inaccessibleIncludeInheritedFromAnotherPackageIsReported() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.base.Helpers",
+                "package test.base;",
+                "@dagger.Module",
+                "class Helpers {",
+                "  @dagger.Provides static Long provideLong() { return 1L; }",
+                "}"),
+            source(
+                "test.base.Base",
+                "package test.base;",
+                "@dagger.Module(includes = Helpers.class)",
+                "public abstract class Base {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class MixedModule extends test.base.Base {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "so the includes it inherits from test.base.Base are re-declared in its package, but"
+                + " test.base.Helpers is not accessible there");
+  }
+
+  @Test
+  void unresolvedIncludeOfPromotedRootModuleIsReported() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module(includes = LinesModule.class)",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "LinesModule",
+                "@Module(includes = NotGeneratedYet.class)",
+                "public class LinesModule {",
+                "  @Provides static Long provideLines(SomeService service) { return 1L; }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.LinesModule is split between the root and per-scenario components, but"
+                + " its @Module(includes = ...) names a class that does not exist yet");
+  }
+
+  @Test
+  void rootSingletonConsumingACollectionContributedOnlyPerScenarioIsReported() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import dagger.multibindings.IntoSet; import jakarta.inject.Singleton;"
+                + " import java.util.Set;",
+            "  @Provides @IntoSet @ScenarioScope static String provideTag() { return \"t\"; }",
+            "  @Provides @Singleton static Integer provideCount(Set<String> tags) { return 1; }");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Binding SomeModule.provideCount() is installed on the root component but depends on"
+                + " java.util.Set<java.lang.String>, which is only bound per scenario");
   }
 
   private static SplitModule split(ProcessingModel model, String simpleName) {

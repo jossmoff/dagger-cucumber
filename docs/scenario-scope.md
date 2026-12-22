@@ -116,7 +116,7 @@ Dagger installs a module whole into one component, so the processor splits a mix
 
 Each generated method copies the original's annotations and calls it, or redeclares it for `@Binds`, `@BindsOptionalOf` and `@Multibinds`. Modules that a mixed module includes keep their own placement, and are included from the generated module in the same package (so package-private modules stay accessible):
 
-- A module with no `@ScenarioScope` bindings stays on the root. If one of its unscoped bindings needs something that only exists per scenario, it is split too, so that binding can move.
+- A module with no `@ScenarioScope` bindings stays on the root. If one of its unscoped bindings needs something that only exists per scenario, it is split too, together with every module on the include path down to it, so that binding can move. This applies however deeply it is included.
 - A module with only `@ScenarioScope` (and unscoped) bindings goes to the subcomponent.
 - A mixed module is split in turn.
 

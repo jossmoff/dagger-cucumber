@@ -9,6 +9,7 @@ import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Types;
 
@@ -91,21 +92,8 @@ final class AnnotationUtils {
    * another processor generates in this round. {@link #getClassArrayValue} silently skips those.
    */
   boolean hasUnresolvedClassValue(Element element, TypeElement annoType, String memberName) {
-    if (annoType == null) return false;
-    for (AnnotationMirror am : element.getAnnotationMirrors()) {
-      if (!types.isSameType(am.getAnnotationType(), annoType.asType())) continue;
-      for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry :
-          am.getElementValues().entrySet()) {
-        if (!entry.getKey().getSimpleName().contentEquals(memberName)) continue;
-        if (!(entry.getValue().getValue() instanceof List<?> values)) return true;
-        for (Object value : values) {
-          Object raw = value instanceof AnnotationValue av ? av.getValue() : value;
-          if (!(raw instanceof TypeMirror mirror)
-              || mirror.getKind() == javax.lang.model.type.TypeKind.ERROR) {
-            return true;
-          }
-        }
-      }
+    for (Object value : classArrayValues(element, annoType, memberName)) {
+      if (!(value instanceof TypeMirror mirror) || mirror.getKind() == TypeKind.ERROR) return true;
     }
     return false;
   }
@@ -115,29 +103,36 @@ final class AnnotationUtils {
    * memberName} of annotation {@code annoType} on {@code element}.
    *
    * <p>Unresolvable entries - e.g. generated types that do not yet exist in round 1 - are silently
-   * skipped, preserving the existing processor behaviour.
+   * skipped, preserving the existing processor behaviour; see {@link #hasUnresolvedClassValue}.
    *
    * @return an empty list if the annotation or the attribute is absent
    */
   List<TypeMirror> getClassArrayValue(Element element, TypeElement annoType, String memberName) {
+    List<TypeMirror> result = new ArrayList<>();
+    for (Object value : classArrayValues(element, annoType, memberName)) {
+      if (value instanceof TypeMirror typeMirror) result.add(typeMirror);
+      // else: unresolvable type (e.g. CucumberDaggerModule before generation) - skip
+    }
+    return result;
+  }
+
+  /** Returns the raw values of a {@code Class[]}-valued annotation attribute, or an empty list. */
+  private List<Object> classArrayValues(Element element, TypeElement annoType, String memberName) {
     if (annoType == null) return List.of();
     for (AnnotationMirror am : element.getAnnotationMirrors()) {
       if (!types.isSameType(am.getAnnotationType(), annoType.asType())) continue;
       for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry :
           am.getElementValues().entrySet()) {
         if (!entry.getKey().getSimpleName().contentEquals(memberName)) continue;
-        @SuppressWarnings("unchecked")
-        List<? extends AnnotationValue> values =
-            (List<? extends AnnotationValue>) entry.getValue().getValue();
-        List<TypeMirror> result = new ArrayList<>();
-        for (AnnotationValue av : values) {
-          Object val = av.getValue();
-          if (val instanceof TypeMirror typeMirror) {
-            result.add(typeMirror);
+        List<Object> values = new ArrayList<>();
+        if (entry.getValue().getValue() instanceof List<?> list) {
+          for (Object item : list) {
+            values.add(item instanceof AnnotationValue av ? av.getValue() : item);
           }
-          // else: unresolvable type (e.g. CucumberDaggerModule before generation) - skip
+        } else {
+          values.add(entry.getValue().getValue());
         }
-        return result;
+        return values;
       }
     }
     return List.of();

@@ -255,10 +255,10 @@ final class SplitModuleGenerator {
   }
 
   /**
-   * Adds {@code executable}'s parameters, with their annotations, to {@code method}, and returns
-   * their names in order.
+   * Adds {@code executable}'s parameters, with their declaration and type-use annotations, to
+   * {@code method}, and returns their names in order. Shared with the standalone wrapper builder.
    */
-  private static List<String> addParameters(
+  static List<String> addParameters(
       MethodSpec.Builder method, ExecutableElement executable, ExecutableType memberType) {
     List<String> names = new ArrayList<>();
     List<? extends VariableElement> parameters = executable.getParameters();

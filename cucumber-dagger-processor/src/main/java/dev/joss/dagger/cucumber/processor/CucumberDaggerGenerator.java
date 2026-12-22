@@ -5,7 +5,6 @@ import com.palantir.javapoet.ClassName;
 import com.palantir.javapoet.CodeBlock;
 import com.palantir.javapoet.JavaFile;
 import com.palantir.javapoet.MethodSpec;
-import com.palantir.javapoet.ParameterSpec;
 import com.palantir.javapoet.ParameterizedTypeName;
 import com.palantir.javapoet.TypeName;
 import com.palantir.javapoet.TypeSpec;
@@ -13,7 +12,6 @@ import com.palantir.javapoet.WildcardTypeName;
 import java.io.IOException;
 import java.io.Writer;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,7 +24,6 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
-import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeMirror;
@@ -78,28 +75,6 @@ final class CucumberDaggerGenerator {
     if (model.splitModules().isEmpty()) return;
     SplitModuleGenerator generator = new SplitModuleGenerator(processingEnv);
     AnnotationSpec instanceScope = rootScope(model);
-    // Generated names flatten nesting (Outer.Inner -> Outer_Inner_...), so two modules can collide.
-    Map<ClassName, TypeElement> generatedOwners = new HashMap<>();
-    for (SplitModule split : model.splitModules()) {
-      ClassName name = SplitModuleGenerator.rootBindingsName(split.module());
-      TypeElement owner = generatedOwners.putIfAbsent(name, split.module());
-      if (owner != null && !owner.equals(split.module())) {
-        processingEnv
-            .getMessager()
-            .printMessage(
-                Diagnostic.Kind.ERROR,
-                "Modules "
-                    + owner.getQualifiedName()
-                    + " and "
-                    + split.module().getQualifiedName()
-                    + " both mix @ScenarioScope with other scopes, and cucumber-dagger would"
-                    + " generate the same delegate module names for them ("
-                    + name.simpleName()
-                    + "). Rename one of them.",
-                split.module());
-        return;
-      }
-    }
     for (SplitModule split : model.splitModules()) {
       String packageName =
           processingEnv
@@ -484,8 +459,15 @@ final class CucumberDaggerGenerator {
 
   private boolean splitModuleParameter(ProcessingModel model, ExecutableElement method) {
     if (method.getParameters().size() != 1) return false;
+    // Resolve against the user's builder, so a setter inherited from a generic super-builder is
+    // matched by its concrete parameter type.
+    ExecutableType methodType =
+        (ExecutableType)
+            processingEnv
+                .getTypeUtils()
+                .asMemberOf((DeclaredType) model.componentBuilder().asType(), method);
     Element parameterType =
-        processingEnv.getTypeUtils().asElement(method.getParameters().getFirst().asType());
+        processingEnv.getTypeUtils().asElement(methodType.getParameterTypes().getFirst());
     return model.splitModules().stream().anyMatch(split -> split.module().equals(parameterType));
   }
 
@@ -535,17 +517,7 @@ final class CucumberDaggerGenerator {
         if (annotation.getAnnotationType().toString().equals("java.lang.Override")) continue;
         copy.addAnnotation(AnnotationSpec.get(annotation));
       }
-      for (int i = 0; i < method.getParameters().size(); i++) {
-        VariableElement parameter = method.getParameters().get(i);
-        ParameterSpec.Builder spec =
-            ParameterSpec.builder(
-                TypeName.get(methodType.getParameterTypes().get(i)),
-                parameter.getSimpleName().toString());
-        for (AnnotationMirror annotation : parameter.getAnnotationMirrors()) {
-          spec.addAnnotation(AnnotationSpec.get(annotation));
-        }
-        copy.addParameter(spec.build());
-      }
+      SplitModuleGenerator.addParameters(copy, method, methodType);
       standalone.addMethod(copy.build());
     }
     return standalone.build();

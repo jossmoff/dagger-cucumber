@@ -85,14 +85,12 @@ final class ModuleLayout {
 
   private final Set<TypeElement> listedSplitModules = new LinkedHashSet<>();
 
-  /** Root modules included by a split module whose bindings need the scenario; split as well. */
-  private final Set<TypeElement> promotedModules = new LinkedHashSet<>();
-
   /**
-   * Root modules included by a split module whose bindings need the scenario but that a scenario
-   * module already installs in the subcomponent; left out of the generated root-side module.
+   * Root modules below a split module (directly or through other root modules) that need splitting
+   * because one of their bindings needs the scenario, plus every module on the include path down to
+   * them.
    */
-  private final Set<TypeElement> scenarioCoveredModules = new LinkedHashSet<>();
+  private final Set<TypeElement> promotedModules = new LinkedHashSet<>();
 
   private final Map<TypeName, String> scopedProvisionMethods = new LinkedHashMap<>();
   private boolean failed = false;
@@ -122,22 +120,22 @@ final class ModuleLayout {
   }
 
   /**
-   * Returns the scope of the first scoped root-side binding of a split module (e.g. its
-   * {@code @Singleton}), or {@code null}. A root component that declares no scope takes this one,
-   * so the split module's root-side bindings fit it.
+   * Returns the scope of the first scoped binding installed on the root through a split module (its
+   * root-side bindings, or the root modules it includes), e.g. {@code @Singleton}, or {@code null}.
+   * A root component that declares no scope takes this one, so those bindings fit it.
    */
   private AnnotationMirror splitRootScope(List<SplitModule> splits) {
     for (SplitModule split : splits) {
       for (ExecutableElement method : split.rootMethods()) {
-        for (AnnotationMirror scope :
-            ctx.annotationUtils.findMetaAnnotatedWithAny(
-                method.getAnnotationMirrors(),
-                ctx.knownTypes.jakartaScope,
-                ctx.knownTypes.javaxScope)) {
-          if (foreignScope(method) != null
-              && scope.getAnnotationType().asElement().equals(foreignScope(method))) {
-            return scope;
-          }
+        AnnotationMirror scope = foreignScopeMirror(method);
+        if (scope != null) return scope;
+      }
+    }
+    for (TypeElement include : realRootIncludes()) {
+      for (TypeElement member : tree(include)) {
+        for (ExecutableElement method : methods(member)) {
+          AnnotationMirror scope = foreignScopeMirror(method);
+          if (scope != null) return scope;
         }
       }
     }
@@ -170,7 +168,6 @@ final class ModuleLayout {
       case SPLIT -> {
         if (listed) listedSplitModules.add(module);
         if (splitModules.add(module)) {
-          reportUnresolvedDeclarations(module);
           for (TypeElement included : directIncludes(module)) place(included, /* listed= */ false);
         }
       }
@@ -195,10 +192,11 @@ final class ModuleLayout {
 
   /**
    * A split module is never installed, so its includes and subcomponents are re-declared on the
-   * generated halves. A class literal that does not resolve yet (e.g. a module another processor
-   * generates in this round) would be silently lost, so report it instead.
+   * generated halves, in its package. Reports a class literal that does not resolve yet (e.g. a
+   * module another processor generates in this round), which would be silently lost, and one
+   * inherited from a superclass in another package that the split module's package cannot access.
    */
-  private void reportUnresolvedDeclarations(TypeElement module) {
+  private void validateDeclarations(TypeElement module) {
     for (TypeElement type : typeHierarchy(ctx, module)) {
       for (String member : List.of("includes", "subcomponents")) {
         if (ctx.annotationUtils.hasUnresolvedClassValue(
@@ -206,17 +204,47 @@ final class ModuleLayout {
           error(
               "Module "
                   + module.getQualifiedName()
-                  + " mixes @ScenarioScope with other scopes, so cucumber-dagger splits it, but its"
-                  + " @Module("
+                  + " is split between the root and per-scenario components, but its @Module("
                   + member
                   + " = ...) names a class that does not exist yet (for example, one generated"
                   + " by another annotation processor). Declare that "
                   + member
-                  + " from a module that does not mix scopes.",
+                  + " from a module that is not split.",
               type);
+        }
+        if (type.equals(module)) continue;
+        for (TypeMirror declared :
+            ctx.annotationUtils.getClassArrayValue(type, ctx.knownTypes.daggerModule, member)) {
+          if (types.asElement(declared) instanceof TypeElement declaredElement
+              && !isAccessibleFrom(declaredElement, module)) {
+            error(
+                "Module "
+                    + module.getQualifiedName()
+                    + " is split between the root and per-scenario components, so the "
+                    + member
+                    + " it inherits from "
+                    + type.getQualifiedName()
+                    + " are re-declared in its package, but "
+                    + declaredElement.getQualifiedName()
+                    + " is not accessible there. Make it public.",
+                module);
+          }
         }
       }
     }
+  }
+
+  /** Returns {@code true} if {@code type} can be referenced from {@code module}'s package. */
+  private boolean isAccessibleFrom(TypeElement type, TypeElement module) {
+    boolean samePackage = elements.getPackageOf(type).equals(elements.getPackageOf(module));
+    for (Element current = type;
+        current instanceof TypeElement;
+        current = current.getEnclosingElement()) {
+      Set<Modifier> modifiers = current.getModifiers();
+      if (modifiers.contains(Modifier.PRIVATE)) return false;
+      if (!modifiers.contains(Modifier.PUBLIC) && !samePackage) return false;
+    }
+    return true;
   }
 
   private List<TypeElement> directIncludes(TypeElement module) {
@@ -280,7 +308,12 @@ final class ModuleLayout {
   /** Collection keys of each split site, computed once. */
   private final Map<Site, Optional<String>> siteCollectionKeys = new HashMap<>();
 
-  /** Memo for {@link #injectedTypeNeedsScenario}, keyed by dependency key and mode. */
+  /** How many current root-side / scenario-side split bindings contribute to each collection. */
+  private final Map<String, Integer> rootSideCollections = new HashMap<>();
+
+  private final Map<String, Integer> scenarioSideCollections = new HashMap<>();
+
+  /** Memo for {@link #injectedTypeNeedsScenario}, keyed by dependency key. */
   private final Map<String, Optional<Element>> injectMemo = new HashMap<>();
 
   /** {@code @Inject} types being evaluated, to detect cycles. */
@@ -296,7 +329,7 @@ final class ModuleLayout {
   private List<SplitModule> planSplits(TypeElement componentBuilder) {
     if (splitModules.isEmpty() || failed) return List.of();
     planPlacement(componentBuilder);
-    while (promoteRootIncludesNeedingScenario()) {
+    while (!failed && promoteRootModulesNeedingScenario()) {
       planPlacement(componentBuilder);
     }
     return finish();
@@ -314,9 +347,7 @@ final class ModuleLayout {
     Set<TypeElement> includes = new LinkedHashSet<>();
     for (TypeElement split : allSplitModules()) {
       for (TypeElement included : directIncludes(split)) {
-        if (kind(included) == Kind.ROOT
-            && !promotedModules.contains(included)
-            && !scenarioCoveredModules.contains(included)) {
+        if (kind(included) == Kind.ROOT && !promotedModules.contains(included)) {
           includes.add(included);
         }
       }
@@ -334,6 +365,8 @@ final class ModuleLayout {
     scenarioOnlyCollections.clear();
     rootSide.clear();
     scenarioSide.clear();
+    rootSideCollections.clear();
+    scenarioSideCollections.clear();
     injectMemo.clear();
 
     // Modules Dagger installs on the root component; their bindings exist on both sides.
@@ -389,6 +422,8 @@ final class ModuleLayout {
       }
       rootSide.put(module, root);
       scenarioSide.put(module, scenario);
+      root.forEach(m -> count(rootSideCollections, new Site(module, m), 1));
+      scenario.forEach(m -> count(scenarioSideCollections, new Site(module, m), 1));
     }
 
     // Move unscoped bindings that need something only available per scenario, until nothing
@@ -400,9 +435,12 @@ final class ModuleLayout {
         if (!needsScenario(site.method(), site.module())) continue;
         rootSide.get(site.module()).remove(site.method());
         scenarioSide.get(site.module()).add(site.method());
+        count(rootSideCollections, site, -1);
+        count(scenarioSideCollections, site, 1);
         bindingKey(site.method(), site.module())
             .ifPresent(key -> scenarioKeys.putIfAbsent(key, site.method()));
-        injectMemo.clear(); // new scenario keys can change earlier answers
+        // A move only adds per-scenario keys, so positive answers stay valid.
+        injectMemo.values().removeIf(Optional::isEmpty);
         movable.remove(site);
         moved = true;
       }
@@ -410,42 +448,55 @@ final class ModuleLayout {
   }
 
   private boolean needsScenario(ExecutableElement method, TypeElement module) {
-    return dependencies(method, module).stream()
-        .anyMatch(d -> scenarioProvider(d, /* forPlacement= */ true) != null);
+    return dependencies(method, module).stream().anyMatch(d -> scenarioProvider(d) != null);
+  }
+
+  private void count(Map<String, Integer> counts, Site site, int delta) {
+    siteCollectionKeys
+        .computeIfAbsent(site, s -> collectionKey(s.method(), s.module()))
+        .ifPresent(key -> counts.merge(key, delta, Integer::sum));
   }
 
   /**
-   * Finds root modules included by split modules whose bindings need the scenario. Dagger would
-   * install them on the root, where those bindings cannot be resolved, so they are split too (or,
-   * when a scenario module already installs them in the subcomponent, left out of the root side).
-   * Promoting a module also promotes the other included root modules whose trees contain it.
+   * Finds root modules below split modules (directly or through other root modules) whose bindings
+   * need the scenario. Dagger would install them on the root, where those bindings cannot be
+   * resolved, so they are split too, together with every module on the include path down to them (a
+   * real module on that path would still install them on the root). A module that a scenario module
+   * also installs cannot be split without duplicate bindings, so that is reported.
    *
    * @return {@code true} if anything changed and placement must be recomputed
    */
-  private boolean promoteRootIncludesNeedingScenario() {
+  private boolean promoteRootModulesNeedingScenario() {
     Set<TypeElement> rootListedTrees = new HashSet<>();
     for (TypeElement module : rootListedModules) rootListedTrees.addAll(tree(module));
     Set<TypeElement> scenarioTrees = new HashSet<>();
     for (TypeElement module : scenarioModules) scenarioTrees.addAll(tree(module));
 
-    Set<TypeElement> includes = realRootIncludes();
+    Set<TypeElement> belowSplits = new LinkedHashSet<>();
+    for (TypeElement include : realRootIncludes()) belowSplits.addAll(tree(include));
+
     boolean changed = false;
-    for (TypeElement candidate : includes) {
-      if (rootListedTrees.contains(candidate)) continue; // installed on the root regardless
-      boolean needsScenario =
-          methods(candidate).stream().anyMatch(method -> needsScenario(method, candidate));
-      if (!needsScenario) continue;
+    for (TypeElement candidate : belowSplits) {
+      // A module a root-listed module installs is on the root regardless; Dagger reports it.
+      if (rootListedTrees.contains(candidate) || promotedModules.contains(candidate)) continue;
+      Optional<ExecutableElement> needing =
+          methods(candidate).stream().filter(m -> needsScenario(m, candidate)).findFirst();
+      if (needing.isEmpty()) continue;
       if (scenarioTrees.contains(candidate)) {
-        changed |= scenarioCoveredModules.add(candidate);
-        continue;
+        error(
+            "Module "
+                + candidate.getQualifiedName()
+                + " is included by a module that mixes @ScenarioScope with other scopes, and its"
+                + " binding "
+                + needing.get().getSimpleName()
+                + "() needs a per-scenario binding, but a scenario module also installs it in"
+                + " the per-scenario component. It cannot be split without binding its keys"
+                + " twice; include it from only one of them.",
+            candidate);
+        return false;
       }
-      changed |= promotedModules.add(candidate);
-      for (TypeElement other : includes) {
-        if (!other.equals(candidate)
-            && tree(other).contains(candidate)
-            && !rootListedTrees.contains(other)) {
-          changed |= promotedModules.add(other);
-        }
+      for (TypeElement module : belowSplits) {
+        if (tree(module).contains(candidate)) changed |= promotedModules.add(module);
       }
     }
     return changed;
@@ -453,6 +504,25 @@ final class ModuleLayout {
 
   /** Validates the final placement and builds the split modules. */
   private List<SplitModule> finish() {
+    // Generated names flatten nesting (Outer.Inner -> Outer_Inner_...), so two modules can collide.
+    Map<String, TypeElement> generatedNames = new HashMap<>();
+    for (TypeElement module : allSplitModules()) {
+      validateDeclarations(module);
+      String name = SplitModuleGenerator.rootBindingsName(module).canonicalName();
+      TypeElement other = generatedNames.putIfAbsent(name, module);
+      if (other != null) {
+        error(
+            "Modules "
+                + other.getQualifiedName()
+                + " and "
+                + module.getQualifiedName()
+                + " are both split between the root and per-scenario components, and"
+                + " cucumber-dagger would generate the same delegate module names for them ("
+                + name
+                + "). Rename one of them.",
+            module);
+      }
+    }
     List<SplitModule> result = new ArrayList<>();
     for (TypeElement module : allSplitModules()) {
       for (ExecutableElement method : rootSide.get(module)) {
@@ -477,8 +547,7 @@ final class ModuleLayout {
       for (TypeElement included : directIncludes(module)) {
         if (promotedModules.contains(included)) {
           splitIncludes.add(included);
-        } else if (!scenarioCoveredModules.contains(included)) {
-          // Scenario-covered modules are installed in the subcomponent by a scenario module.
+        } else {
           switch (kind(included)) {
             case ROOT -> rootIncludes.add(included);
             case SCENARIO -> scenarioIncludes.add(included);
@@ -547,7 +616,7 @@ final class ModuleLayout {
    */
   private void reportScenarioDependency(ExecutableElement element, TypeElement module) {
     for (Dependency dependency : dependencies(element, module)) {
-      Element provider = scenarioProvider(dependency, /* forPlacement= */ false);
+      Element provider = scenarioProvider(dependency);
       if (provider == null) continue;
       String what =
           element.getKind() == ElementKind.CONSTRUCTOR
@@ -579,11 +648,8 @@ final class ModuleLayout {
    * <p>Dagger re-resolves an unscoped root binding in the subcomponent when its multibindings or
    * {@code @BindsOptionalOf} optionals gain per-scenario contributions, so such dependencies only
    * count as per-scenario when the root has no collection or optional declaration at all.
-   *
-   * @param forPlacement {@code true} when deciding where an unscoped binding goes; {@code false}
-   *     for the root-to-scenario error, which only considers unique bindings.
    */
-  private Element scenarioProvider(Dependency dependency, boolean forPlacement) {
+  private Element scenarioProvider(Dependency dependency) {
     Element provider = scenarioKeys.get(dependency.key());
     if (provider != null) return provider;
     if (dependency.optionalKey() != null) {
@@ -595,38 +661,24 @@ final class ModuleLayout {
       }
       return scenarioOptionalDeclarations.get(dependency.optionalKey());
     }
-    if (forPlacement
-        && dependency.collectionKey() != null
+    if (dependency.collectionKey() != null
         && !explicitKeys.containsKey(dependency.key())
         && !collectionOnRoot(dependency.collectionKey())
         && collectionPerScenario(dependency.collectionKey())) {
       return types.asElement(dependency.type());
     }
     if (explicitKeys.containsKey(dependency.key()) || dependency.qualified()) return null;
-    return injectedTypeNeedsScenario(dependency, forPlacement).orElse(null);
+    return injectedTypeNeedsScenario(dependency).orElse(null);
   }
 
   private boolean collectionOnRoot(String collectionKey) {
     return rootInstalledCollections.contains(collectionKey)
-        || sideHasCollection(rootSide, collectionKey);
+        || rootSideCollections.getOrDefault(collectionKey, 0) > 0;
   }
 
   private boolean collectionPerScenario(String collectionKey) {
     return scenarioOnlyCollections.contains(collectionKey)
-        || sideHasCollection(scenarioSide, collectionKey);
-  }
-
-  private boolean sideHasCollection(
-      Map<TypeElement, List<ExecutableElement>> side, String collectionKey) {
-    for (Map.Entry<TypeElement, List<ExecutableElement>> entry : side.entrySet()) {
-      for (ExecutableElement method : entry.getValue()) {
-        Optional<String> siteKey =
-            siteCollectionKeys.computeIfAbsent(
-                new Site(entry.getKey(), method), site -> collectionKey(method, site.module()));
-        if (siteKey.filter(collectionKey::equals).isPresent()) return true;
-      }
-    }
-    return false;
+        || scenarioSideCollections.getOrDefault(collectionKey, 0) > 0;
   }
 
   /**
@@ -638,8 +690,8 @@ final class ModuleLayout {
    * A negative answer reached that way is provisional, so it is not memoised; a positive answer is
    * always final.
    */
-  private Optional<Element> injectedTypeNeedsScenario(Dependency dependency, boolean forPlacement) {
-    String memoKey = dependency.key() + "|" + forPlacement;
+  private Optional<Element> injectedTypeNeedsScenario(Dependency dependency) {
+    String memoKey = dependency.key();
     Optional<Element> memoised = injectMemo.get(memoKey);
     if (memoised != null) return memoised;
     if (!injectInProgress.add(memoKey)) {
@@ -657,7 +709,7 @@ final class ModuleLayout {
             result = Optional.of(type);
           } else if (foreignScope(type) == null) {
             for (Dependency inner : injectionDependencies(declared, constructor)) {
-              Element provider = scenarioProvider(inner, forPlacement);
+              Element provider = scenarioProvider(inner);
               if (provider != null) {
                 result = Optional.of(provider);
                 break;
@@ -998,17 +1050,22 @@ final class ModuleLayout {
     return ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.scenarioScope);
   }
 
-  /** Returns the method's scope if it is neither {@code @ScenarioScope} nor {@code @Reusable}. */
-  private TypeElement foreignScope(Element method) {
+  /** Returns the element's scope if it is neither {@code @ScenarioScope} nor {@code @Reusable}. */
+  private TypeElement foreignScope(Element element) {
+    AnnotationMirror scope = foreignScopeMirror(element);
+    return scope == null ? null : (TypeElement) scope.getAnnotationType().asElement();
+  }
+
+  private AnnotationMirror foreignScopeMirror(Element element) {
     for (AnnotationMirror scope :
         ctx.annotationUtils.findMetaAnnotatedWithAny(
-            method.getAnnotationMirrors(),
+            element.getAnnotationMirrors(),
             ctx.knownTypes.jakartaScope,
             ctx.knownTypes.javaxScope)) {
       TypeElement scopeType = (TypeElement) scope.getAnnotationType().asElement();
       if (scopeType.equals(ctx.knownTypes.scenarioScope)
           || scopeType.equals(ctx.knownTypes.daggerReusable)) continue;
-      return scopeType;
+      return scope;
     }
     return null;
   }
