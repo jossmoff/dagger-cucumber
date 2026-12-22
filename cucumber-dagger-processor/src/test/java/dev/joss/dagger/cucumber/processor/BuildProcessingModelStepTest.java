@@ -759,7 +759,7 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
-  void consumersOfMultibindingsWithScenarioContributionsMoveToScenarioSide() {
+  void consumersMoveOnlyForCollectionsWithNoRootSideAvailability() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 
     Compilation compilation =
@@ -776,12 +776,47 @@ class BuildProcessingModelStepTest {
             "    return 'c';",
             "  }");
 
-    // A root singleton may consume the root-side set; only the unscoped consumers move.
+    // Set<String> has a root contribution, so its consumers stay on the root (Dagger re-resolves
+    // an unscoped consumer per scenario). The map exists only per scenario, so its consumer moves.
     assertThat(compilation).succeeded();
     SplitModule split = split(captured.get().value(), "SomeModule");
-    assertThat(names(split.rootMethods())).containsExactly("provideRootTag", "provideRootSize");
+    assertThat(names(split.rootMethods()))
+        .containsExactly("provideRootTag", "provideJoined", "provideRootSize");
     assertThat(names(split.scenarioMethods()))
-        .containsExactly("provideTag", "provideEntry", "provideJoined", "provideMapUser");
+        .containsExactly("provideTag", "provideEntry", "provideMapUser");
+  }
+
+  @Test
+  void consumerOfCollectionDeclaredOnlyPerScenarioMoves() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "import java.util.Set;",
+                "@Module(includes = ScenarioOnlyModule.class)",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides static Long provideConsumer(Set<String> strings) { return 1L; }",
+                "}"),
+            module(
+                "ScenarioOnlyModule",
+                "import dagger.multibindings.Multibinds;",
+                "import java.util.Set;",
+                "@Module",
+                "public abstract class ScenarioOnlyModule {",
+                "  @Multibinds abstract Set<String> strings();",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "MixedModule");
+    assertThat(names(split.scenarioMethods())).containsExactly("provideConsumer");
   }
 
   @Test
@@ -890,6 +925,179 @@ class BuildProcessingModelStepTest {
     assertThat(compilation).succeeded();
     SplitModule split = split(captured.get().value(), "SomeModule");
     assertThat(names(split.rootMethods())).containsExactly("provideOptional", "provideUser");
+  }
+
+  @Test
+  void builderBoundInstanceTakesPrecedenceOverInjectConstructor() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        StepTestSupport.compile(
+            ctx -> {
+              TypeElement root =
+                  ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent");
+              TypeElement builder =
+                  ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent.Builder");
+              CollectedStepDefs input =
+                  new CollectedStepDefs(root, "test", new LinkedHashMap<>(), builder);
+              captured.set(new BuildProcessingModelStep().execute(ctx, input));
+            },
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Helper",
+                "package test;",
+                "public class Helper {",
+                "  @jakarta.inject.Inject Helper(SomeService service) {}",
+                "}"),
+            module(
+                "SomeModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SomeModule {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides @Singleton static Integer provideCount(Helper helper) { return 1; }",
+                "}"),
+            source(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.BindsInstance;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.SomeModule.class})",
+                "public interface AppComponent {",
+                "  @Component.Builder interface Builder {",
+                "    @BindsInstance Builder helper(Helper helper);",
+                "    AppComponent build();",
+                "  }",
+                "}"));
+
+    // Helper is bound by the builder, so its @Inject constructor (needing a scenario binding)
+    // is never used and the singleton consuming it is valid.
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+  }
+
+  @Test
+  void genericMethodInheritedByTwoSplitModulesIsPlacedPerModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ModuleA.class, test.ModuleB.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "Base",
+                "import java.util.List;",
+                "@Module",
+                "public abstract class Base<T> {",
+                "  @Provides List<T> provideList(T value) { return List.of(value); }",
+                "}"),
+            module(
+                "ModuleA",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class ModuleA extends Base<SomeService> {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "ModuleB",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class ModuleB extends Base<String> {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "  @Provides @ScenarioScope static Short provideShort() { return 1; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(names(split(model, "ModuleA").scenarioMethods())).contains("provideList");
+    assertThat(names(split(model, "ModuleB").rootMethods())).contains("provideList");
+  }
+
+  @Test
+  void injectedMembersOfSuperclassesInOtherPackagesAreFollowed() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.SomeModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.base.BaseHelper",
+                "package test.base;",
+                "public class BaseHelper {",
+                "  @jakarta.inject.Inject test.SomeService service;",
+                "}"),
+            source(
+                "test.Helper",
+                "package test;",
+                "public class Helper extends test.base.BaseHelper {",
+                "  @jakarta.inject.Inject Helper() {}",
+                "}"),
+            module(
+                "SomeModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SomeModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long provideReceipt(Helper helper) { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.scenarioMethods())).containsExactly("provide", "provideReceipt");
+  }
+
+  @Test
+  void rootOptionalDeclarationKeepsSingletonConsumerValid() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.SomeModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "SomeModule",
+                "import dagger.BindsOptionalOf; import jakarta.inject.Singleton; import java.util.*;",
+                "@Module",
+                "public abstract class SomeModule {",
+                "  @BindsOptionalOf abstract SomeService optionalService();",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides @Singleton static Integer provideUser(Optional<SomeService> service) {",
+                "    return 1;",
+                "  }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.rootMethods())).contains("provideUser");
+  }
+
+  @Test
+  void explicitProviderMapIsDistinctFromScenarioPlainMap() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Provider; import jakarta.inject.Singleton; import java.util.*;",
+            "  @Provides @Singleton static Map<String, Provider<Double>> provideProviderMap() {",
+            "    return Map.of();",
+            "  }",
+            "  @Provides @ScenarioScope static Map<String, Double> providePlainMap() {",
+            "    return Map.of();",
+            "  }",
+            "  @Provides @Singleton",
+            "  static Integer provideUser(Map<String, Provider<Double>> map) { return 1; }");
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
   }
 
   private static SplitModule split(ProcessingModel model, String simpleName) {

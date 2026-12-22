@@ -80,14 +80,15 @@ final class ModuleLayout {
   }
 
   /** Lays out the modules listed on the root component. */
-  static Result build(ProcessingContext ctx, List<TypeMirror> listedModules) {
+  static Result build(
+      ProcessingContext ctx, List<TypeMirror> listedModules, TypeElement componentBuilder) {
     ModuleLayout layout = new ModuleLayout(ctx);
     for (TypeMirror listed : listedModules) {
       if (ctx.processingEnv.getTypeUtils().asElement(listed) instanceof TypeElement module) {
         layout.place(module);
       }
     }
-    List<SplitModule> splits = layout.planSplits();
+    List<SplitModule> splits = layout.planSplits(componentBuilder);
     return new Result(
         List.copyOf(layout.scenarioModules),
         List.copyOf(layout.additionalRootModules),
@@ -160,17 +161,42 @@ final class ModuleLayout {
   // Split planning
   // ---------------------------------------------------------------------------------------------
 
-  /** A dependency of a binding: its key, its (unwrapped) type and whether it is qualified. */
-  private record Dependency(String key, TypeMirror type, boolean qualified) {}
+  /**
+   * A dependency of a binding.
+   *
+   * @param key the exact key requested (after unwrapping {@code Provider} and {@code Lazy})
+   * @param collectionKey the multibinding key it would match, with {@code Map<K, Provider<V>>}
+   *     normalised to {@code Map<K, V>}, or {@code null} if it is not a {@code Set} or {@code Map}
+   * @param type the requested type
+   * @param qualified whether the request carries a qualifier
+   */
+  private record Dependency(String key, String collectionKey, TypeMirror type, boolean qualified) {}
 
-  /** Keys bound explicitly by any module method, on either side. */
-  private final Map<String, ExecutableElement> explicitKeys = new LinkedHashMap<>();
+  /** One binding method of one split module (a method inherited by two modules is two sites). */
+  private record Site(TypeElement module, ExecutableElement method) {}
 
-  /** Keys bound uniquely and only in the per-scenario subcomponent, mapped to their binding. */
+  /** Unique keys bound explicitly anywhere: module methods and root builder instances. */
+  private final Map<String, Element> explicitKeys = new LinkedHashMap<>();
+
+  /** Unique keys bound only in the per-scenario subcomponent, mapped to their binding. */
   private final Map<String, Element> scenarioKeys = new LinkedHashMap<>();
 
-  /** Multibinding keys ({@code Set<T>}, {@code Map<K, V>}) with per-scenario contributions. */
-  private final Set<String> scenarioAggregateKeys = new LinkedHashSet<>();
+  /** {@code Optional<T>} keys declared by {@code @BindsOptionalOf} on the root side. */
+  private final Set<String> rootOptionalDeclarations = new LinkedHashSet<>();
+
+  /** {@code Optional<T>} keys declared by {@code @BindsOptionalOf} only per scenario. */
+  private final Set<String> scenarioOptionalDeclarations = new LinkedHashSet<>();
+
+  /** Collection keys contributed or declared by modules installed on the root. */
+  private final Set<String> rootInstalledCollections = new LinkedHashSet<>();
+
+  /** Collection keys contributed or declared by modules installed only per scenario. */
+  private final Set<String> scenarioOnlyCollections = new LinkedHashSet<>();
+
+  /** Current placement of each split module's bindings; updated as bindings move. */
+  private final Map<TypeElement, List<ExecutableElement>> rootSide = new LinkedHashMap<>();
+
+  private final Map<TypeElement, List<ExecutableElement>> scenarioSide = new LinkedHashMap<>();
 
   /** Memo for {@link #injectedTypeNeedsScenario}, keyed by dependency key and mode. */
   private final Map<String, Optional<Element>> injectMemo = new LinkedHashMap<>();
@@ -179,7 +205,7 @@ final class ModuleLayout {
    * Assigns each binding of every split module to a side, validates the result and records the
    * scenario provision methods.
    */
-  private List<SplitModule> planSplits() {
+  private List<SplitModule> planSplits(TypeElement componentBuilder) {
     if (splitModules.isEmpty()) return List.of();
 
     // Modules Dagger installs on the root component; their bindings exist on both sides.
@@ -195,52 +221,62 @@ final class ModuleLayout {
         bindingKey(method, module).ifPresent(key -> explicitKeys.putIfAbsent(key, method));
       }
     }
+    recordBuilderInstances(componentBuilder);
 
+    for (TypeElement module : rootInstalled) {
+      for (ExecutableElement method : bindingMethods(ctx, module)) {
+        collectionKey(method, module).ifPresent(rootInstalledCollections::add);
+        optionalDeclarationKey(method, module).ifPresent(rootOptionalDeclarations::add);
+      }
+    }
     for (TypeElement scenarioModule : scenarioModules) {
       for (TypeElement member : moduleTree(ctx, scenarioModule)) {
         if (rootInstalled.contains(member)) continue;
         for (ExecutableElement method : bindingMethods(ctx, member)) {
-          recordScenarioBinding(method, member);
+          bindingKey(method, member).ifPresent(key -> scenarioKeys.putIfAbsent(key, method));
+          collectionKey(method, member).ifPresent(scenarioOnlyCollections::add);
+          optionalDeclarationKey(method, member).ifPresent(scenarioOptionalDeclarations::add);
         }
       }
     }
 
-    Map<TypeElement, List<ExecutableElement>> rootSide = new LinkedHashMap<>();
-    Map<TypeElement, List<ExecutableElement>> scenarioSide = new LinkedHashMap<>();
-    Map<ExecutableElement, TypeElement> movable = new LinkedHashMap<>();
+    Set<Site> movable = new LinkedHashSet<>();
     for (TypeElement module : splitModules) {
       List<ExecutableElement> root = new ArrayList<>();
       List<ExecutableElement> scenario = new ArrayList<>();
       for (ExecutableElement method : bindingMethods(ctx, module)) {
         if (isScenarioScoped(method)) {
           scenario.add(method);
-          recordScenarioBinding(method, module);
+          bindingKey(method, module).ifPresent(key -> scenarioKeys.putIfAbsent(key, method));
         } else {
           root.add(method);
-          if (foreignScope(method) == null && !isDeclaration(method)) movable.put(method, module);
+          // Declarations carry no scope and stay on the root side.
+          optionalDeclarationKey(method, module).ifPresent(rootOptionalDeclarations::add);
+          if (foreignScope(method) == null && !isDeclaration(method)) {
+            movable.add(new Site(module, method));
+          }
         }
       }
       rootSide.put(module, root);
       scenarioSide.put(module, scenario);
     }
 
-    // Move unscoped bindings that need a scenario-only key (directly, through a multibinding with
-    // per-scenario contributions, or through an @Inject class), until nothing more moves.
+    // Move unscoped bindings that need something only available per scenario, until nothing
+    // more moves.
     boolean moved = true;
     while (moved) {
       moved = false;
-      for (Map.Entry<ExecutableElement, TypeElement> entry : new ArrayList<>(movable.entrySet())) {
-        ExecutableElement method = entry.getKey();
-        TypeElement module = entry.getValue();
+      for (Site site : new ArrayList<>(movable)) {
         boolean needsScenario =
-            dependencies(method, module).stream()
+            dependencies(site.method(), site.module()).stream()
                 .anyMatch(d -> scenarioProvider(d, /* forPlacement= */ true) != null);
         if (!needsScenario) continue;
-        rootSide.get(module).remove(method);
-        scenarioSide.get(module).add(method);
-        recordScenarioBinding(method, module);
+        rootSide.get(site.module()).remove(site.method());
+        scenarioSide.get(site.module()).add(site.method());
+        bindingKey(site.method(), site.module())
+            .ifPresent(key -> scenarioKeys.putIfAbsent(key, site.method()));
         injectMemo.clear(); // new scenario keys can change earlier answers
-        movable.remove(method);
+        movable.remove(site);
         moved = true;
       }
     }
@@ -274,10 +310,20 @@ final class ModuleLayout {
     return result;
   }
 
-  /** Records a binding installed only per scenario: its unique key or its multibinding key. */
-  private void recordScenarioBinding(ExecutableElement method, TypeElement module) {
-    bindingKey(method, module).ifPresent(key -> scenarioKeys.putIfAbsent(key, method));
-    aggregateKey(method, module).ifPresent(scenarioAggregateKeys::add);
+  /** Records the {@code @BindsInstance} setters of the root component builder as root bindings. */
+  private void recordBuilderInstances(TypeElement componentBuilder) {
+    if (componentBuilder == null) return;
+    for (Element member : elements.getAllMembers(componentBuilder)) {
+      if (member.getKind() != ElementKind.METHOD
+          || !hasAnnotationNamed(member, "dagger.BindsInstance")) {
+        continue;
+      }
+      ExecutableElement setter = (ExecutableElement) member;
+      if (setter.getParameters().size() != 1) continue;
+      VariableElement parameter = setter.getParameters().getFirst();
+      Element qualified = isQualified(ctx, parameter) ? parameter : setter;
+      explicitKeys.putIfAbsent(key(parameter.asType(), qualified), setter);
+    }
   }
 
   /**
@@ -326,21 +372,59 @@ final class ModuleLayout {
   }
 
   /**
-   * Returns the binding that makes {@code dependency} exist only per scenario, or {@code null} if
-   * it is also available on the root component.
+   * Returns the binding that makes {@code dependency} available only per scenario, or {@code null}
+   * if it is also available on the root component.
    *
-   * @param forPlacement {@code true} when deciding where an unscoped binding goes. A multibinding
-   *     with per-scenario contributions then counts as per-scenario, so the consumer sees the whole
-   *     collection. It is not an error for a root binding to consume the root-side collection.
+   * <p>Dagger re-resolves an unscoped root binding in the subcomponent when its multibindings or
+   * {@code @BindsOptionalOf} optionals gain per-scenario contributions, so such dependencies only
+   * count as per-scenario when the root has no collection or optional declaration at all.
+   *
+   * @param forPlacement {@code true} when deciding where an unscoped binding goes; {@code false}
+   *     for the root-to-scenario error, which only considers unique bindings.
    */
   private Element scenarioProvider(Dependency dependency, boolean forPlacement) {
     Element provider = scenarioKeys.get(dependency.key());
     if (provider != null) return provider;
-    if (forPlacement && scenarioAggregateKeys.contains(dependency.key())) {
+    if (isOptional(dependency.type())) {
+      if (explicitKeys.containsKey(dependency.key())
+          || rootOptionalDeclarations.contains(dependency.key())) {
+        return null;
+      }
+      return scenarioOptionalDeclarations.contains(dependency.key())
+          ? types.asElement(dependency.type())
+          : null;
+    }
+    if (forPlacement
+        && dependency.collectionKey() != null
+        && !explicitKeys.containsKey(dependency.key())
+        && !collectionOnRoot(dependency.collectionKey())
+        && collectionPerScenario(dependency.collectionKey())) {
       return types.asElement(dependency.type());
     }
     if (explicitKeys.containsKey(dependency.key()) || dependency.qualified()) return null;
     return injectedTypeNeedsScenario(dependency, forPlacement).orElse(null);
+  }
+
+  private boolean collectionOnRoot(String collectionKey) {
+    return rootInstalledCollections.contains(collectionKey)
+        || sideHasCollection(rootSide, collectionKey);
+  }
+
+  private boolean collectionPerScenario(String collectionKey) {
+    return scenarioOnlyCollections.contains(collectionKey)
+        || sideHasCollection(scenarioSide, collectionKey);
+  }
+
+  private boolean sideHasCollection(
+      Map<TypeElement, List<ExecutableElement>> side, String collectionKey) {
+    for (Map.Entry<TypeElement, List<ExecutableElement>> entry : side.entrySet()) {
+      for (ExecutableElement method : entry.getValue()) {
+        if (collectionKey(method, entry.getKey()).filter(collectionKey::equals).isPresent()) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -360,7 +444,7 @@ final class ModuleLayout {
         if (ctx.annotationUtils.hasAnnotation(type, ctx.knownTypes.scenarioScope)) {
           result = Optional.of(type);
         } else if (foreignScope(type) == null) {
-          for (Dependency inner : injectionDependencies(type, declared, constructor)) {
+          for (Dependency inner : injectionDependencies(declared, constructor)) {
             Element provider = scenarioProvider(inner, forPlacement);
             if (provider != null) {
               result = Optional.of(provider);
@@ -383,26 +467,79 @@ final class ModuleLayout {
     return null;
   }
 
-  /** Dependencies of an {@code @Inject} class: constructor parameters and injected members. */
+  /**
+   * Dependencies of an {@code @Inject} class: its constructor parameters and the injected fields
+   * and methods of the class and every superclass. Dagger injects superclass members through the
+   * superclass's own members injector, so package-private members in another package count too; a
+   * method overridden further down the hierarchy is skipped.
+   */
   private List<Dependency> injectionDependencies(
-      TypeElement type, DeclaredType declared, ExecutableElement constructor) {
+      DeclaredType declared, ExecutableElement constructor) {
     List<Dependency> result = new ArrayList<>(dependencies(constructor, declared));
-    for (Element member : elements.getAllMembers(type)) {
-      if (member.getModifiers().contains(Modifier.STATIC) || !isInjectAnnotated(member)) continue;
-      if (member.getKind() == ElementKind.FIELD) {
-        result.add(dependency(types.asMemberOf(declared, member), member));
-      } else if (member.getKind() == ElementKind.METHOD) {
-        result.addAll(dependencies((ExecutableElement) member, declared));
+    List<DeclaredType> hierarchy = classHierarchy(declared);
+    for (int i = 0; i < hierarchy.size(); i++) {
+      DeclaredType current = hierarchy.get(i);
+      TypeElement currentElement = (TypeElement) current.asElement();
+      for (Element member : currentElement.getEnclosedElements()) {
+        if (member.getModifiers().contains(Modifier.STATIC) || !isInjectAnnotated(member)) continue;
+        if (member.getKind() == ElementKind.FIELD) {
+          result.add(dependency(types.asMemberOf(current, member), member));
+        } else if (member.getKind() == ElementKind.METHOD
+            && !overriddenBelow((ExecutableElement) member, hierarchy.subList(0, i))) {
+          result.addAll(dependencies((ExecutableElement) member, current));
+        }
       }
     }
     return result;
   }
 
+  /** Returns {@code type} followed by its superclass types, excluding {@code java.lang.Object}. */
+  private List<DeclaredType> classHierarchy(DeclaredType type) {
+    List<DeclaredType> hierarchy = new ArrayList<>();
+    DeclaredType current = type;
+    while (current != null
+        && !((TypeElement) current.asElement())
+            .getQualifiedName()
+            .contentEquals("java.lang.Object")) {
+      hierarchy.add(current);
+      DeclaredType next = null;
+      for (TypeMirror supertype : types.directSupertypes(current)) {
+        if (supertype instanceof DeclaredType declaredSupertype
+            && declaredSupertype.asElement().getKind() == ElementKind.CLASS) {
+          next = declaredSupertype;
+          break;
+        }
+      }
+      current = next;
+    }
+    return hierarchy;
+  }
+
+  private boolean overriddenBelow(ExecutableElement method, List<DeclaredType> subclasses) {
+    for (DeclaredType subclass : subclasses) {
+      TypeElement subclassElement = (TypeElement) subclass.asElement();
+      for (Element candidate : subclassElement.getEnclosedElements()) {
+        if (candidate.getKind() == ElementKind.METHOD
+            && elements.overrides((ExecutableElement) candidate, method, subclassElement)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private boolean isInjectAnnotated(Element element) {
+    return hasAnnotationNamed(element, "jakarta.inject.Inject")
+        || hasAnnotationNamed(element, "javax.inject.Inject");
+  }
+
+  private static boolean hasAnnotationNamed(Element element, String qualifiedName) {
     for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
-      String name =
-          ((TypeElement) mirror.getAnnotationType().asElement()).getQualifiedName().toString();
-      if (name.equals("jakarta.inject.Inject") || name.equals("javax.inject.Inject")) return true;
+      if (((TypeElement) mirror.getAnnotationType().asElement())
+          .getQualifiedName()
+          .contentEquals(qualifiedName)) {
+        return true;
+      }
     }
     return false;
   }
@@ -464,13 +601,15 @@ final class ModuleLayout {
   }
 
   /**
-   * Returns the collection key a multibinding contribution adds to: {@code Set<T>} for
-   * {@code @IntoSet} and {@code @ElementsIntoSet}, {@code Map<K, V>} for {@code @IntoMap}.
+   * Returns the collection key a multibinding method makes available: {@code Set<T>} for {@code
+   * IntoSet} and {@code @ElementsIntoSet}, {@code Map<K, V>} for {@code @IntoMap}, and the declared
+   * type for {@code @Multibinds}.
    */
-  private Optional<String> aggregateKey(ExecutableElement method, TypeElement module) {
+  private Optional<String> collectionKey(ExecutableElement method, TypeElement module) {
     TypeMirror returnType = boxed(memberType(method, module).getReturnType());
-    if (ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerElementsIntoSet)) {
-      return Optional.of(key(returnType, method));
+    if (ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerElementsIntoSet)
+        || ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerMultibinds)) {
+      return Optional.of(key(normalised(returnType), method));
     }
     if (ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerIntoSet)) {
       TypeElement set = elements.getTypeElement("java.util.Set");
@@ -483,6 +622,18 @@ final class ModuleLayout {
       return Optional.of(key(types.getDeclaredType(map, mapKey, returnType), method));
     }
     return Optional.empty();
+  }
+
+  /**
+   * Returns the {@code Optional<T>} key a {@code @BindsOptionalOf T} declaration makes available.
+   */
+  private Optional<String> optionalDeclarationKey(ExecutableElement method, TypeElement module) {
+    if (!ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerBindsOptionalOf)) {
+      return Optional.empty();
+    }
+    TypeElement optional = elements.getTypeElement("java.util.Optional");
+    TypeMirror valueType = boxed(memberType(method, module).getReturnType());
+    return Optional.of(key(types.getDeclaredType(optional, valueType), method));
   }
 
   /** Returns the map key type declared by the method's {@code @MapKey} annotation. */
@@ -527,30 +678,44 @@ final class ModuleLayout {
   }
 
   /**
-   * Builds the dependency for a requested type, unwrapping {@code Provider} and {@code Lazy}, and
-   * {@code Optional} unless an explicit binding provides that {@code Optional} itself.
+   * Builds the dependency for a requested type, unwrapping {@code Provider} and {@code Lazy}.
+   * {@code Optional<T>} is kept as is: its availability depends on explicit bindings and
+   * {@code @BindsOptionalOf} declarations, not only on {@code T}.
    */
   private Dependency dependency(TypeMirror type, Element annotated) {
-    while (type instanceof DeclaredType declared && declared.getTypeArguments().size() == 1) {
-      String raw = ((TypeElement) declared.asElement()).getQualifiedName().toString();
-      if (FRAMEWORK_TYPES.contains(raw)
-          || (raw.equals("java.util.Optional")
-              && !explicitKeys.containsKey(key(type, annotated)))) {
-        type = declared.getTypeArguments().getFirst();
-      } else {
-        break;
-      }
+    while (type instanceof DeclaredType declared
+        && declared.getTypeArguments().size() == 1
+        && FRAMEWORK_TYPES.contains(
+            ((TypeElement) declared.asElement()).getQualifiedName().toString())) {
+      type = declared.getTypeArguments().getFirst();
     }
-    return new Dependency(key(type, annotated), boxed(type), isQualified(ctx, annotated));
+    TypeMirror boxedType = boxed(type);
+    String collectionKey = isCollection(boxedType) ? key(normalised(boxedType), annotated) : null;
+    return new Dependency(
+        key(boxedType, annotated), collectionKey, boxedType, isQualified(ctx, annotated));
   }
 
   private static final Set<String> FRAMEWORK_TYPES =
       Set.of("jakarta.inject.Provider", "javax.inject.Provider", "dagger.Lazy");
 
+  private static boolean isOptional(TypeMirror type) {
+    return rawName(type).equals("java.util.Optional");
+  }
+
+  private static boolean isCollection(TypeMirror type) {
+    String raw = rawName(type);
+    return raw.equals("java.util.Set") || raw.equals("java.util.Map");
+  }
+
+  private static String rawName(TypeMirror type) {
+    return type instanceof DeclaredType declared
+        ? ((TypeElement) declared.asElement()).getQualifiedName().toString()
+        : "";
+  }
+
   /**
    * Returns a canonical key: the qualifiers, each rendered from its type and all its values
-   * (defaults included, in member order), followed by the boxed type. {@code Map<K, Provider<V>>}
-   * is normalised to {@code Map<K, V>}, as both request the same multibinding.
+   * (defaults included, sorted by member name), followed by the boxed type.
    */
   private String key(TypeMirror type, Element annotated) {
     String qualifiers =
@@ -558,7 +723,7 @@ final class ModuleLayout {
             .map(this::canonical)
             .sorted()
             .collect(Collectors.joining(" "));
-    return (qualifiers + " " + TypeName.get(normalised(boxed(type)))).trim();
+    return (qualifiers + " " + TypeName.get(boxed(type))).trim();
   }
 
   private String canonical(AnnotationMirror mirror) {
@@ -574,14 +739,17 @@ final class ModuleLayout {
         + ")";
   }
 
+  /**
+   * Normalises a multibinding request: {@code Map<K, Provider<V>>} asks for the same map
+   * multibinding as {@code Map<K, V>}. Only used to match collections, never for unique keys.
+   */
   private TypeMirror normalised(TypeMirror type) {
     if (type instanceof DeclaredType declared
-        && ((TypeElement) declared.asElement()).getQualifiedName().contentEquals("java.util.Map")
+        && rawName(type).equals("java.util.Map")
         && declared.getTypeArguments().size() == 2
         && declared.getTypeArguments().get(1) instanceof DeclaredType value
         && value.getTypeArguments().size() == 1
-        && FRAMEWORK_TYPES.contains(
-            ((TypeElement) value.asElement()).getQualifiedName().toString())) {
+        && FRAMEWORK_TYPES.contains(rawName(value))) {
       return types.getDeclaredType(
           (TypeElement) declared.asElement(),
           declared.getTypeArguments().getFirst(),
