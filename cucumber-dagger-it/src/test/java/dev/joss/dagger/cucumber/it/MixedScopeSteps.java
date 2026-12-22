@@ -30,6 +30,8 @@ public final class MixedScopeSteps {
   private final MixedScopeModule.Summary summary;
   private final int tagCount;
   private final MixedScopeModule.Child.Builder childBuilder;
+  private final int scenarioOnlyTagCount;
+  private final jakarta.inject.Provider<Integer> receiptLines;
 
   @Inject
   public MixedScopeSteps(
@@ -45,7 +47,9 @@ public final class MixedScopeSteps {
       AppConfig appConfig,
       MixedScopeModule.Summary summary,
       @Named("mixedTagCount") Integer tagCount,
-      MixedScopeModule.Child.Builder childBuilder) {
+      MixedScopeModule.Child.Builder childBuilder,
+      @Named("mixedScenarioOnlyTagCount") Integer scenarioOnlyTagCount,
+      @Named("mixedReceiptLines") jakarta.inject.Provider<Integer> receiptLines) {
     this.registry = registry;
     this.basket = basket;
     this.secondary = secondary;
@@ -59,6 +63,18 @@ public final class MixedScopeSteps {
     this.summary = summary;
     this.tagCount = tagCount;
     this.childBuilder = childBuilder;
+    this.scenarioOnlyTagCount = scenarioOnlyTagCount;
+    this.receiptLines = receiptLines;
+  }
+
+  @Then("the scenario-only tag count is {int}")
+  public void theScenarioOnlyTagCountIs(int expected) {
+    assertThat(scenarioOnlyTagCount).isEqualTo(expected);
+  }
+
+  @Then("the mixed receipt lines are {int}")
+  public void theMixedReceiptLinesAre(int expected) {
+    assertThat(receiptLines.get()).isEqualTo(expected);
   }
 
   @Then("the mixed summary shows {int} item(s)")

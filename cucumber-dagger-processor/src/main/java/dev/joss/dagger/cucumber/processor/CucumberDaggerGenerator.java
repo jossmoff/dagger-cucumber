@@ -13,6 +13,7 @@ import com.palantir.javapoet.WildcardTypeName;
 import java.io.IOException;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -77,6 +78,28 @@ final class CucumberDaggerGenerator {
     if (model.splitModules().isEmpty()) return;
     SplitModuleGenerator generator = new SplitModuleGenerator(processingEnv);
     AnnotationSpec instanceScope = rootScope(model);
+    // Generated names flatten nesting (Outer.Inner -> Outer_Inner_...), so two modules can collide.
+    Map<ClassName, TypeElement> generatedOwners = new HashMap<>();
+    for (SplitModule split : model.splitModules()) {
+      ClassName name = SplitModuleGenerator.rootBindingsName(split.module());
+      TypeElement owner = generatedOwners.putIfAbsent(name, split.module());
+      if (owner != null && !owner.equals(split.module())) {
+        processingEnv
+            .getMessager()
+            .printMessage(
+                Diagnostic.Kind.ERROR,
+                "Modules "
+                    + owner.getQualifiedName()
+                    + " and "
+                    + split.module().getQualifiedName()
+                    + " both mix @ScenarioScope with other scopes, and cucumber-dagger would"
+                    + " generate the same delegate module names for them ("
+                    + name.simpleName()
+                    + "). Rename one of them.",
+                split.module());
+        return;
+      }
+    }
     for (SplitModule split : model.splitModules()) {
       String packageName =
           processingEnv
@@ -91,13 +114,16 @@ final class CucumberDaggerGenerator {
   }
 
   /**
-   * Returns the scope of the generated root wrapper component: the root component's own scope, or
-   * {@code jakarta.inject.Singleton} when it has none.
+   * Returns the scope of the generated root wrapper component: the root component's own scope; else
+   * the scope of a split module's root-side bindings; else {@code jakarta.inject.Singleton}.
    */
   private static AnnotationSpec rootScope(ProcessingModel model) {
-    return model.scopeAnnotations().isEmpty()
-        ? AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build()
-        : AnnotationSpec.get(model.scopeAnnotations().getFirst());
+    if (!model.scopeAnnotations().isEmpty()) {
+      return AnnotationSpec.get(model.scopeAnnotations().getFirst());
+    }
+    return model.splitRootScope() != null
+        ? AnnotationSpec.get(model.splitRootScope())
+        : AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build();
   }
 
   /**
@@ -117,13 +143,7 @@ final class CucumberDaggerGenerator {
       }
     }
     if (!scenarioModules.isEmpty()) {
-      CodeBlock.Builder includes = CodeBlock.builder().add("{");
-      for (int i = 0; i < scenarioModules.size(); i++) {
-        if (i > 0) includes.add(", ");
-        includes.add("$T.class", scenarioModules.get(i));
-      }
-      includes.add("}");
-      moduleAnnotation.addMember("includes", includes.build());
+      moduleAnnotation.addMember("includes", SplitModuleGenerator.classLiterals(scenarioModules));
     }
 
     TypeSpec moduleType =
@@ -370,18 +390,11 @@ final class CucumberDaggerGenerator {
     }
     rootModules.add(cucumberDaggerModuleName);
 
-    CodeBlock.Builder modulesBlock = CodeBlock.builder().add("{");
-    boolean first = true;
-    for (TypeName module : rootModules) {
-      if (!first) modulesBlock.add(", ");
-      first = false;
-      modulesBlock.add("$T.class", module);
-    }
-    modulesBlock.add("}");
+    CodeBlock modulesBlock = SplitModuleGenerator.classLiterals(List.copyOf(rootModules));
 
     AnnotationSpec componentAnnotation =
         AnnotationSpec.builder(ClassName.get("dagger", "Component"))
-            .addMember("modules", modulesBlock.build())
+            .addMember("modules", modulesBlock)
             .build();
 
     String simpleName = model.rootComponent().getSimpleName().toString();
@@ -396,9 +409,10 @@ final class CucumberDaggerGenerator {
     for (AnnotationMirror scope : model.scopeAnnotations()) {
       builder.addAnnotation(AnnotationSpec.get(scope));
     }
-    // The shared instance of a split module is scoped to the root component, so the wrapper needs a
-    // scope even when the user's root component declares none.
-    if (model.scopeAnnotations().isEmpty() && model.needsModuleInstance()) {
+    // A split module's scoped root-side bindings and its shared instance are installed on the
+    // wrapper, so it needs a scope even when the user's root component declares none.
+    if (model.scopeAnnotations().isEmpty()
+        && (model.needsModuleInstance() || model.splitRootScope() != null)) {
       builder.addAnnotation(rootScope(model));
     }
 
@@ -516,6 +530,9 @@ final class CucumberDaggerGenerator {
               .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
               .returns(terminal ? wrapperName : builderName);
       for (AnnotationMirror annotation : method.getAnnotationMirrors()) {
+        // The standalone builder has no supertypes, so an @Override copied from the user's
+        // builder would not compile.
+        if (annotation.getAnnotationType().toString().equals("java.lang.Override")) continue;
         copy.addAnnotation(AnnotationSpec.get(annotation));
       }
       for (int i = 0; i < method.getParameters().size(); i++) {

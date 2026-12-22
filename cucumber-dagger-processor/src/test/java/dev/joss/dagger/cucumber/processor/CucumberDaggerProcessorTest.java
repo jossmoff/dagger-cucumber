@@ -750,6 +750,222 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
+  void standaloneBuilderDropsOverrideAnnotations() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.BaseBuilder",
+                "package test;",
+                "public interface BaseBuilder<B> { B name(String name); }"),
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.BindsInstance;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {",
+                "  @Component.Builder interface Builder extends BaseBuilder<Builder> {",
+                "    @Override @BindsInstance Builder name(String name);",
+                "    Builder mixed(Mixed module);",
+                "    AppComponent build();",
+                "  }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  Mixed(String name) {}",
+                "  @Provides @Singleton Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Generated sources are compiled: @Override on the supertype-less builder would not compile.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .doesNotContain("@Override");
+  }
+
+  @Test
+  void typeUseAnnotationsAreKeptOnDelegates() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.TypeNullable",
+                "package test;",
+                "import java.lang.annotation.*;",
+                "@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)",
+                "public @interface TypeNullable {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  @Provides @Singleton static @TypeNullable String provideName() { return null; }",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide(@TypeNullable String name) { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("static @TypeNullable String provideName()");
+    assertThat(compilation)
+        .generatedSourceFile("test.Mixed_CucumberScenarioBindings")
+        .contentsAsUtf8String()
+        .contains("@TypeNullable String name");
+  }
+
+  @Test
+  void checkedConstructorExceptionsAreWrappedInTheInstanceProvider() throws Exception {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  Mixed() throws java.io.IOException {}",
+                "  @Provides @Singleton Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    String root =
+        compilation
+            .generatedSourceFile("test.Mixed_CucumberRootBindings")
+            .orElseThrow()
+            .getCharContent(true)
+            .toString();
+    org.assertj.core.api.Assertions.assertThat(root)
+        .doesNotContain("throws")
+        .contains("catch (Throwable e)")
+        .contains("Failed to create module test.Mixed");
+  }
+
+  @Test
+  void unscopedRootComponentTakesTheScopeOfStaticSplitBindings() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .contains("@Singleton");
+  }
+
+  @Test
+  void collidingGeneratedModuleNamesAreReported() {
+    String[] mixedBody = {
+      "  @Provides @Singleton static Integer provideCount() { return 1; }",
+      "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+    };
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Outer.Inner.class, test.Outer_Inner.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Outer",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "public class Outer {",
+                "  @Module public static class Inner {",
+                mixedBody[0],
+                mixedBody[1],
+                "  }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Outer_Inner",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Outer_Inner {",
+                "  @Provides @Singleton static Long provideLong() { return 1L; }",
+                "  @Provides @ScenarioScope static Short provideShort() { return 1; }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Modules test.Outer.Inner and test.Outer_Inner both mix @ScenarioScope with other scopes");
+  }
+
+  @Test
   void stepDefsWithSameSimpleNameInDifferentPackagesGetUniqueProvisionMethods() {
     Compilation compilation =
         compile(

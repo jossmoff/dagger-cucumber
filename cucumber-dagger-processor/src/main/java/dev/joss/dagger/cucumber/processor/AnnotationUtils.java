@@ -86,6 +86,31 @@ final class AnnotationUtils {
   }
 
   /**
+   * Returns {@code true} if the {@code Class[]}-valued attribute {@code memberName} of annotation
+   * {@code annoType} on {@code element} names a class that does not resolve yet, e.g. one that
+   * another processor generates in this round. {@link #getClassArrayValue} silently skips those.
+   */
+  boolean hasUnresolvedClassValue(Element element, TypeElement annoType, String memberName) {
+    if (annoType == null) return false;
+    for (AnnotationMirror am : element.getAnnotationMirrors()) {
+      if (!types.isSameType(am.getAnnotationType(), annoType.asType())) continue;
+      for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry :
+          am.getElementValues().entrySet()) {
+        if (!entry.getKey().getSimpleName().contentEquals(memberName)) continue;
+        if (!(entry.getValue().getValue() instanceof List<?> values)) return true;
+        for (Object value : values) {
+          Object raw = value instanceof AnnotationValue av ? av.getValue() : value;
+          if (!(raw instanceof TypeMirror mirror)
+              || mirror.getKind() == javax.lang.model.type.TypeKind.ERROR) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Returns the {@link TypeMirror}s found in the {@code Class[]}-valued attribute {@code
    * memberName} of annotation {@code annoType} on {@code element}.
    *

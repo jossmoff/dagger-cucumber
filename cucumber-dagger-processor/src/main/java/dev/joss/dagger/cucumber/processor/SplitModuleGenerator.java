@@ -21,6 +21,7 @@ import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 
 /**
@@ -52,9 +53,21 @@ final class SplitModuleGenerator {
   private static final ClassName DAGGER_PROVIDES = ClassName.get("dagger", "Provides");
 
   private final Types types;
+  private final Elements elements;
 
   SplitModuleGenerator(ProcessingEnvironment processingEnv) {
     this.types = processingEnv.getTypeUtils();
+    this.elements = processingEnv.getElementUtils();
+  }
+
+  /** Returns {@code {A.class, B.class}}, the class-literal array used in Dagger annotations. */
+  static CodeBlock classLiterals(List<? extends TypeName> classes) {
+    CodeBlock.Builder block = CodeBlock.builder().add("{");
+    for (int i = 0; i < classes.size(); i++) {
+      if (i > 0) block.add(", ");
+      block.add("$T.class", classes.get(i));
+    }
+    return block.add("}").build();
   }
 
   /** Returns the generated root-side module for a split module. */
@@ -127,21 +140,10 @@ final class SplitModuleGenerator {
       List<TypeName> includes,
       List<TypeMirror> subcomponents) {
     AnnotationSpec.Builder moduleAnnotation = AnnotationSpec.builder(DAGGER_MODULE);
-    if (!includes.isEmpty()) {
-      CodeBlock.Builder included = CodeBlock.builder().add("{");
-      for (int i = 0; i < includes.size(); i++) {
-        if (i > 0) included.add(", ");
-        included.add("$T.class", includes.get(i));
-      }
-      moduleAnnotation.addMember("includes", included.add("}").build());
-    }
+    if (!includes.isEmpty()) moduleAnnotation.addMember("includes", classLiterals(includes));
     if (!subcomponents.isEmpty()) {
-      CodeBlock.Builder declared = CodeBlock.builder().add("{");
-      for (int i = 0; i < subcomponents.size(); i++) {
-        if (i > 0) declared.add(", ");
-        declared.add("$T.class", TypeName.get(subcomponents.get(i)));
-      }
-      moduleAnnotation.addMember("subcomponents", declared.add("}").build());
+      moduleAnnotation.addMember(
+          "subcomponents", classLiterals(subcomponents.stream().map(TypeName::get).toList()));
     }
     return TypeSpec.classBuilder(name)
         .addJavadoc(
@@ -189,12 +191,28 @@ final class SplitModuleGenerator {
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .returns(instanceName);
     List<String> arguments = addParameters(method, constructor, constructorType);
-    constructorType.getThrownTypes().forEach(t -> method.addException(TypeName.get(t)));
-    method.addStatement(
-        "return new $T(new $T($L))",
-        instanceName,
-        TypeName.get(split.module().asType()),
-        String.join(", ", arguments));
+    CodeBlock create =
+        CodeBlock.of(
+            "return new $T(new $T($L))",
+            instanceName,
+            TypeName.get(split.module().asType()),
+            String.join(", ", arguments));
+    // Dagger only allows unchecked exceptions on @Provides methods, so wrap checked ones.
+    if (constructorType.getThrownTypes().stream().anyMatch(this::isChecked)) {
+      method
+          .beginControlFlow("try")
+          .addStatement(create)
+          .nextControlFlow("catch ($T | $T e)", RuntimeException.class, Error.class)
+          .addStatement("throw e")
+          .nextControlFlow("catch ($T e)", Throwable.class)
+          .addStatement(
+              "throw new $T($S, e)",
+              IllegalStateException.class,
+              "Failed to create module " + split.module().getQualifiedName())
+          .endControlFlow();
+    } else {
+      method.addStatement(create);
+    }
     return method.varargs(constructor.isVarArgs()).build();
   }
 
@@ -205,7 +223,9 @@ final class SplitModuleGenerator {
     MethodSpec.Builder method =
         MethodSpec.methodBuilder(original.getSimpleName().toString())
             .addModifiers(Modifier.PUBLIC)
-            .returns(TypeName.get(memberType.getReturnType()));
+            .returns(
+                withTypeAnnotations(
+                    memberType.getReturnType(), original.getReturnType(), original));
     // Applied after the parameters are added: javapoet requires the last one to be an array.
     boolean varargs = original.isVarArgs();
     copyAnnotations(original).forEach(method::addAnnotation);
@@ -246,12 +266,39 @@ final class SplitModuleGenerator {
     for (int i = 0; i < parameters.size(); i++) {
       VariableElement parameter = parameters.get(i);
       String name = parameter.getSimpleName().toString();
-      ParameterSpec.Builder spec = ParameterSpec.builder(TypeName.get(parameterTypes.get(i)), name);
+      ParameterSpec.Builder spec =
+          ParameterSpec.builder(
+              withTypeAnnotations(parameterTypes.get(i), parameter.asType(), parameter), name);
       copyAnnotations(parameter).forEach(spec::addAnnotation);
       method.addParameter(spec.build());
       names.add(name);
     }
     return names;
+  }
+
+  /**
+   * Returns {@code type} with the type-use annotations of {@code declared} (e.g. JSpecify's
+   * {@code @Nullable}), which {@link TypeName#get(TypeMirror)} and {@code asMemberOf} drop. Those
+   * already copied as declaration annotations of {@code element} are skipped, so an annotation that
+   * targets both is not repeated.
+   */
+  private static TypeName withTypeAnnotations(
+      TypeMirror type, TypeMirror declared, Element element) {
+    List<AnnotationSpec> typeAnnotations = new ArrayList<>();
+    for (AnnotationMirror mirror : declared.getAnnotationMirrors()) {
+      boolean alsoOnElement =
+          element.getAnnotationMirrors().stream()
+              .anyMatch(m ->
+                  m.getAnnotationType().toString().equals(mirror.getAnnotationType().toString()));
+      if (!alsoOnElement) typeAnnotations.add(AnnotationSpec.get(mirror));
+    }
+    TypeName name = TypeName.get(type);
+    return typeAnnotations.isEmpty() ? name : name.annotated(typeAnnotations);
+  }
+
+  private boolean isChecked(TypeMirror thrown) {
+    return !types.isSubtype(thrown, elements.getTypeElement("java.lang.RuntimeException").asType())
+        && !types.isSubtype(thrown, elements.getTypeElement("java.lang.Error").asType());
   }
 
   /** Copies an element's annotations, except {@code @Override}, which a delegate cannot carry. */

@@ -50,6 +50,15 @@ final class KnownTypes {
   /** {@code dagger.multibindings.ElementsIntoSet} */
   final TypeElement daggerElementsIntoSet;
 
+  /** {@code dagger.BindsInstance} */
+  final TypeElement daggerBindsInstance;
+
+  /** {@code dagger.MapKey} */
+  final TypeElement daggerMapKey;
+
+  /** {@code javax.inject.Inject} - legacy injection annotation, still accepted by Dagger */
+  final TypeElement javaxInject;
+
   /** {@code dagger.Reusable} - a scope that Dagger allows in any component */
   final TypeElement daggerReusable;
 
@@ -87,6 +96,9 @@ final class KnownTypes {
     daggerIntoSet = elements.getTypeElement("dagger.multibindings.IntoSet");
     daggerIntoMap = elements.getTypeElement("dagger.multibindings.IntoMap");
     daggerElementsIntoSet = elements.getTypeElement("dagger.multibindings.ElementsIntoSet");
+    daggerBindsInstance = elements.getTypeElement("dagger.BindsInstance");
+    daggerMapKey = elements.getTypeElement("dagger.MapKey");
+    javaxInject = elements.getTypeElement("javax.inject.Inject");
     daggerReusable = elements.getTypeElement("dagger.Reusable");
     jakartaInject = elements.getTypeElement("jakarta.inject.Inject");
     jakartaScope = elements.getTypeElement("jakarta.inject.Scope");

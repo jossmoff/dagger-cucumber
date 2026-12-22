@@ -92,7 +92,8 @@ final class BuildProcessingModelStep
             scopeAnnotations,
             rootProvisionMethods,
             input.componentBuilder(),
-            layout.splitModules()));
+            layout.splitModules(),
+            layout.splitRootScope()));
   }
 
   /**

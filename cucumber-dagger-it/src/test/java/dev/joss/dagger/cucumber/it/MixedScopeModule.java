@@ -27,7 +27,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>nested modules included from a mixed module: a pure-root one, a pure-scenario one, and an
  *       abstract mixed one with a scenario-scoped {@code @Binds};
  *   <li>an unscoped binding that needs the scenario only through an {@code @Inject} class, and one
- *       that consumes a set with per-scenario contributions (both move to the scenario side);
+ *       that consumes a set contributed only per scenario (both move to the scenario side), plus a
+ *       consumer of a set the root also contributes to (it stays on the root; Dagger re-resolves it
+ *       per scenario);
+ *   <li>an included module with only unscoped bindings, one of which needs the per-scenario {@link
+ *       Basket} (cucumber-dagger splits that module too);
  *   <li>a {@code @Module(subcomponents = ...)} declaration, kept on the root side.
  * </ul>
  */
@@ -35,7 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger;
     includes = {
       MixedScopeModule.RootOnly.class,
       MixedScopeModule.ScenarioOnly.class,
-      MixedScopeModule.MixedBinds.class
+      MixedScopeModule.MixedBinds.class,
+      MixedScopeModule.ReceiptLines.class
     },
     subcomponents = MixedScopeModule.Child.class)
 public final class MixedScopeModule {
@@ -86,6 +91,20 @@ public final class MixedScopeModule {
   }
 
   @Provides
+  @IntoSet
+  @ScenarioScope
+  @Named("mixedScenarioOnlyTags")
+  static String provideScenarioOnlyTag() {
+    return "only";
+  }
+
+  @Provides
+  @Named("mixedScenarioOnlyTagCount")
+  static Integer provideScenarioOnlyTagCount(@Named("mixedScenarioOnlyTags") Set<String> tags) {
+    return tags.size();
+  }
+
+  @Provides
   @Named("mixedTagCount")
   static Integer provideTagCount(@Named("mixedTags") Set<String> tags) {
     return tags.size();
@@ -115,6 +134,19 @@ public final class MixedScopeModule {
     @Named("mixedRootOnly")
     static String provideRootOnly() {
       return "root-only";
+    }
+  }
+
+  /**
+   * Included by the mixed module and declares only an unscoped binding, but that binding needs the
+   * per-scenario {@link Basket}, so cucumber-dagger splits this module as well.
+   */
+  @Module
+  public static final class ReceiptLines {
+    @Provides
+    @Named("mixedReceiptLines")
+    static Integer provideReceiptLines(Basket basket) {
+      return basket.items();
     }
   }
 

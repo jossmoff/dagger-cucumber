@@ -37,6 +37,9 @@ import javax.lang.model.type.TypeMirror;
  * @param splitModules User modules (listed, or included by another split module) that mix
  *     {@code @ScenarioScope} with other scoped bindings. Each is never installed itself; generated
  *     delegate modules install its bindings on the root and scenario sides instead.
+ * @param splitRootScope the scope of a split module's scoped root-side binding (e.g. {@code
+ *     Singleton}), or {@code null}. Applied to the wrapper when {@link #rootComponent()} has no
+ *     scope, so those bindings, and the shared module instance, fit the root component.
  */
 record ProcessingModel(
     TypeElement rootComponent,
@@ -48,7 +51,8 @@ record ProcessingModel(
     List<AnnotationMirror> scopeAnnotations,
     Map<TypeName, String> rootProvisionMethods,
     TypeElement componentBuilder,
-    List<SplitModule> splitModules) {
+    List<SplitModule> splitModules,
+    AnnotationMirror splitRootScope) {
 
   /** Returns {@code true} if a generated split module needs a shared module instance. */
   boolean needsModuleInstance() {
