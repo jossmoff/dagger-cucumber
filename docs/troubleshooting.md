@@ -9,7 +9,6 @@
 | `Only one @CucumberDaggerConfiguration is allowed` | Two interfaces annotated |
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
 | `@Singleton binding ...() cannot be installed in the per-scenario component` | `@Singleton` and `@ScenarioScope` bindings in the same module tree |
-| `Module X is included by scenario-scoped module Y and by root module Z` | One module included by both a scenario-scoped and a root module |
 | `has neither a static create() nor a static builder() method` | `dagger-compiler` not configured so Dagger did not generate a component implementation |
 | `Multiple CucumberDaggerComponent factories found` | Two subprojects merged onto one classpath |
 
@@ -104,14 +103,6 @@ public final class ScenarioModule {
 ```
 
 `@Reusable` and unscoped bindings are allowed in a scenario-scoped module.
-
----
-
-## "Module X is included by scenario-scoped module Y and by root module Z"
-
-**Cause.** The same module is reachable through `@Module(includes = ...)` from a module that is installed in the per-scenario subcomponent and from one that stays on the root component. Dagger cannot install a module in both a component and its subcomponent.
-
-**Fix.** Include the shared module only from the root side, and let the scenario-scoped bindings depend on its bindings (subcomponents can see everything on the root component). Alternatively, split it so each tree includes its own module.
 
 ---
 

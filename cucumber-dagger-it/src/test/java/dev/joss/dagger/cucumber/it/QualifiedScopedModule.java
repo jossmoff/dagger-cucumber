@@ -15,9 +15,10 @@ import jakarta.inject.Named;
  *       {@code @Qualifier}.
  * </ul>
  *
- * <p>These coexist with the unqualified {@link ScopedCounter} binding in {@link ScopedModule}.
+ * <p>It also includes {@link SharedUnscopedModule}, which {@link AppModule} includes too. These
+ * bindings coexist with the unqualified {@link ScopedCounter} binding in {@link ScopedModule}.
  */
-@Module
+@Module(includes = SharedUnscopedModule.class)
 public final class QualifiedScopedModule {
 
   @Provides

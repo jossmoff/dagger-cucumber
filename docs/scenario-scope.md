@@ -9,7 +9,7 @@
 
 ## Declaring a scoped binding
 
-Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)`. The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically.
+Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)` (including `includes` and binding methods inherited from a `@Module` superclass). The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically.
 
 ```java
 @Module
@@ -93,6 +93,5 @@ Each qualified binding is a separate per-scenario instance, shared by every inje
 | Constraint | Detail |
 |---|---|
 | Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` or `@Binds` methods |
-| One scope per module tree | A listed module whose tree (the module plus everything it includes) declares any `@ScenarioScope` binding is installed in the per-scenario component as a whole. That tree cannot also declare `@Singleton` (or other non-`@Reusable` scoped) bindings; keep those in a separate module. Unscoped bindings are fine. |
-| No shared modules | A module cannot be included both by a scenario-scoped tree and by a module that stays on the root component |
+| One scope per module tree | A listed module whose tree (the module plus everything it includes) declares any `@ScenarioScope` binding is installed in the per-scenario component as a whole. That tree cannot also declare `@Singleton` (or other non-`@Reusable` scoped) bindings; keep those in a separate module. Unscoped and `@Reusable` bindings are fine, including in a module that the root side also includes. |
 | One suite per JVM | Running multiple independent Cucumber test runs concurrently in the same JVM is not supported (`ObjectFactoryHolder` is a JVM-wide singleton) |

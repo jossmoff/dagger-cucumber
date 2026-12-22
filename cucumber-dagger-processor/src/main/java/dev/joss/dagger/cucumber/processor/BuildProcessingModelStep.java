@@ -27,14 +27,17 @@ import javax.tools.Diagnostic;
  *
  * <ul>
  *   <li>Scans each module listed in the root {@code @Component}, together with every module it
- *       transitively includes, for {@code @Provides}/{@code @Binds} {@code @ScenarioScope} methods.
- *       A listed module whose include tree declares any such method is installed in the scoped
+ *       transitively includes (including through {@code @Module} superclasses), for
+ *       {@code @Provides}/{@code @Binds} {@code @ScenarioScope} methods, inherited ones included. A
+ *       listed module whose include tree declares any such method is installed in the scoped
  *       subcomponent instead of the root component.
  *   <li>Builds a scoped provision method for each unqualified {@code @ScenarioScope} binding.
  *       Qualified bindings ({@code @Named} or any {@code jakarta}/{@code javax} {@code @Qualifier})
  *       get no provision method; Dagger injects them into step-definition constructors directly.
  *   <li>Reports a compile error when a scenario-scoped module tree also declares bindings with
- *       another scope (e.g. {@code @Singleton}), or shares a module with the root component.
+ *       another scope (e.g. {@code @Singleton}). A module tree may share modules with the root
+ *       component, since such a module then holds only unscoped or {@code @Reusable} bindings,
+ *       which Dagger allows to repeat in a subcomponent.
  *   <li>Collects unqualified zero-argument provision methods declared on the root component
  *       interface for use in the generated {@code resolveRoot} dispatch.
  *   <li>Copies scope annotations (e.g. {@code @Singleton}) from the root component to the model.
@@ -53,22 +56,13 @@ final class BuildProcessingModelStep
         ctx.annotationUtils.getClassArrayValue(
             input.rootComponent(), ctx.knownTypes.daggerComponent, "modules");
 
-    // Every module in a scenario-scoped tree, mapped to the listed module that owns the tree,
-    // and every module that stays on the root component, mapped likewise.
-    Map<TypeElement, TypeElement> scopedTreeOwners = new LinkedHashMap<>();
-    Map<TypeElement, TypeElement> rootTreeOwners = new LinkedHashMap<>();
-
     for (TypeMirror moduleMirror : userModules) {
       TypeElement listedModule =
           (TypeElement) ctx.processingEnv.getTypeUtils().asElement(moduleMirror);
       if (listedModule == null) continue;
 
       Set<TypeElement> tree = moduleTree(ctx, listedModule);
-      boolean scoped = tree.stream().anyMatch(m -> declaresScenarioScopedBinding(ctx, m));
-      for (TypeElement module : tree) {
-        (scoped ? scopedTreeOwners : rootTreeOwners).putIfAbsent(module, listedModule);
-      }
-      if (!scoped) continue;
+      if (tree.stream().noneMatch(m -> declaresScenarioScopedBinding(ctx, m))) continue;
 
       userScopedModules.add(listedModule);
       for (TypeElement module : tree) {
@@ -80,26 +74,6 @@ final class BuildProcessingModelStep
           }
         }
       }
-    }
-
-    // A module reachable from both trees would be installed in the root component and again in
-    // its subcomponent, which Dagger rejects as a repeated module.
-    for (Map.Entry<TypeElement, TypeElement> entry : scopedTreeOwners.entrySet()) {
-      TypeElement rootOwner = rootTreeOwners.get(entry.getKey());
-      if (rootOwner == null) continue;
-      ctx.messager()
-          .printMessage(
-              Diagnostic.Kind.ERROR,
-              "Module "
-                  + entry.getKey().getQualifiedName()
-                  + " is included by scenario-scoped module "
-                  + entry.getValue().getQualifiedName()
-                  + " and by root module "
-                  + rootOwner.getQualifiedName()
-                  + ". A module cannot be installed in both the root and the per-scenario"
-                  + " component; split it so each tree includes its own bindings.",
-              entry.getKey());
-      hasErrors = true;
     }
 
     if (hasErrors) return StepResult.failed();
@@ -146,37 +120,59 @@ final class BuildProcessingModelStep
             input.componentBuilder()));
   }
 
-  /** Returns {@code module} followed by every module it transitively includes. */
+  /**
+   * Returns {@code module} followed by every module it transitively includes. As in Dagger, the
+   * {@code includes} of a module's superclasses count as its own; the superclasses themselves are
+   * not added to the tree.
+   */
   private static Set<TypeElement> moduleTree(ProcessingContext ctx, TypeElement module) {
     Set<TypeElement> tree = new LinkedHashSet<>();
     List<TypeElement> pending = new ArrayList<>(List.of(module));
     while (!pending.isEmpty()) {
       TypeElement current = pending.removeLast();
       if (!tree.add(current)) continue;
-      for (TypeMirror included :
-          ctx.annotationUtils.getClassArrayValue(
-              current, ctx.knownTypes.daggerModule, "includes")) {
-        TypeElement includedElement =
-            (TypeElement) ctx.processingEnv.getTypeUtils().asElement(included);
-        if (includedElement != null) pending.add(includedElement);
+      for (TypeElement type : typeHierarchy(ctx, current)) {
+        for (TypeMirror included :
+            ctx.annotationUtils.getClassArrayValue(type, ctx.knownTypes.daggerModule, "includes")) {
+          TypeElement includedElement =
+              (TypeElement) ctx.processingEnv.getTypeUtils().asElement(included);
+          if (includedElement != null) pending.add(includedElement);
+        }
       }
     }
     return tree;
   }
 
   /**
-   * Returns the {@code @Provides} and {@code @Binds} methods declared directly on {@code module}.
+   * Returns the {@code @Provides} and {@code @Binds} methods of {@code module}, including those it
+   * inherits from its superclasses, as Dagger does.
    */
   private static List<ExecutableElement> bindingMethods(ProcessingContext ctx, TypeElement module) {
     List<ExecutableElement> methods = new ArrayList<>();
-    for (Element enclosed : module.getEnclosedElements()) {
-      if (enclosed.getKind() != ElementKind.METHOD) continue;
-      if (ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerProvides)
-          || ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerBinds)) {
-        methods.add((ExecutableElement) enclosed);
+    for (TypeElement type : typeHierarchy(ctx, module)) {
+      for (Element enclosed : type.getEnclosedElements()) {
+        if (enclosed.getKind() != ElementKind.METHOD) continue;
+        if (ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerProvides)
+            || ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerBinds)) {
+          methods.add((ExecutableElement) enclosed);
+        }
       }
     }
     return methods;
+  }
+
+  /** Returns {@code type} followed by its superclasses, excluding {@code java.lang.Object}. */
+  private static List<TypeElement> typeHierarchy(ProcessingContext ctx, TypeElement type) {
+    List<TypeElement> hierarchy = new ArrayList<>();
+    for (TypeElement current = type;
+        current != null && !current.getQualifiedName().contentEquals("java.lang.Object");
+        current =
+            current.getSuperclass().getKind() == TypeKind.DECLARED
+                ? (TypeElement) ctx.processingEnv.getTypeUtils().asElement(current.getSuperclass())
+                : null) {
+      hierarchy.add(current);
+    }
+    return hierarchy;
   }
 
   private static boolean declaresScenarioScopedBinding(ProcessingContext ctx, TypeElement module) {

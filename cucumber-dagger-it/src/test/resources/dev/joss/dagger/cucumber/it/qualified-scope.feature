@@ -26,9 +26,17 @@ Feature: Qualified @ScenarioScope bindings
     When I increment the primary counter
     Then another step class sees the primary counter as 1
 
+  Scenario: Bindings reached through a module superclass are scenario-scoped
+    When I increment the inherited counters
+    Then the inherited counters are 1
+
+  Scenario: An unscoped module shared by root and scenario-scoped modules resolves
+    Then the shared greeting is "hello"
+
   Scenario: Qualified bindings are fresh for each scenario
     Then the primary counter is 0
     And the secondary counter is 0
     And the audit counter is 0
     And the alias counter is 0
     And the legacy counter is 0
+    And the inherited counters are 0

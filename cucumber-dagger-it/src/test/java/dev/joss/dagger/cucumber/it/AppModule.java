@@ -17,7 +17,7 @@ import jakarta.inject.Singleton;
  *   <li>{@code @Provides @IntoSet} — multibinding contributions to {@code Set<String>}.
  * </ul>
  */
-@Module
+@Module(includes = SharedUnscopedModule.class)
 public abstract class AppModule {
 
   @Provides
