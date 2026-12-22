@@ -28,6 +28,9 @@ import javax.lang.model.type.TypeMirror;
  *     the scenario side instead
  * @param listed whether the module is listed on the root component itself, rather than included by
  *     another split module
+ * @param mixesScopes whether the module's own tree mixes {@code @ScenarioScope} with other scopes;
+ *     {@code false} for an unscoped module split only because a mixed module includes it and a
+ *     binding in its tree needs the scenario
  * @param rootIncludes modules it includes that stay on the root, unchanged; included from the
  *     generated root-side module, which lives in the same package and so can reach package-private
  *     modules
@@ -46,6 +49,7 @@ record SplitModule(
     List<TypeMirror> rootSubcomponents,
     List<TypeMirror> scenarioSubcomponents,
     boolean listed,
+    boolean mixesScopes,
     List<TypeElement> rootIncludes,
     List<TypeElement> scenarioIncludes,
     List<TypeElement> splitIncludes) {}

@@ -78,15 +78,6 @@ final class ModuleLayout {
     SPLIT
   }
 
-  /** Types this processor generates; a reference to one of them resolves only after generation. */
-  private static final List<String> OWN_GENERATED_NAMES =
-      List.of(
-          "CucumberDaggerModule",
-          "GeneratedScopedModule",
-          "GeneratedScopedComponent",
-          SplitModuleGenerator.ROOT_SUFFIX,
-          SplitModuleGenerator.SCENARIO_SUFFIX);
-
   private final ProcessingContext ctx;
   private final Types types;
   private final Elements elements;
@@ -136,10 +127,23 @@ final class ModuleLayout {
         listed.add(module);
       }
     }
-    // Modules are classified by everything they include, so a class literal that only resolves in
-    // a later round (e.g. a module another processor generates) could change the layout.
-    if (ctx.mayDefer && layout.hasPendingClassLiterals(rootComponent, listed)) {
-      return new Result(List.of(), List.of(), Map.of(), List.of(), Set.of(), true, false);
+    // Modules are laid out by everything they include and every type their bindings use, so a
+    // type that only resolves in a later round (e.g. one another processor generates) could change
+    // the layout, and generated code cannot name it yet. Wait for it, as Dagger does.
+    Element pending = layout.findUnresolvedType(rootComponent, listed, componentBuilder);
+    if (pending != null) {
+      if (ctx.mayDefer) {
+        return new Result(List.of(), List.of(), Map.of(), List.of(), Set.of(), true, false);
+      }
+      layout.error(
+          "cucumber-dagger cannot lay out the modules of "
+              + rootComponent.getQualifiedName()
+              + ": "
+              + layout.describeLocation(pending)
+              + " refers to a type that does not exist. Check that the class is on the classpath,"
+              + " or that the annotation processor that generates it runs.",
+          pending);
+      return new Result(List.of(), List.of(), Map.of(), List.of(), Set.of(), false, true);
     }
     for (TypeElement module : listed) layout.place(module, /* listed= */ true);
     List<SplitModule> splits = layout.planSplits(componentBuilder);
@@ -153,28 +157,89 @@ final class ModuleLayout {
         layout.failed);
   }
 
-  private boolean hasPendingClassLiterals(TypeElement rootComponent, List<TypeElement> listed) {
-    if (hasPendingClassLiteral(rootComponent, ctx.knownTypes.daggerComponent, "modules")) {
-      return true;
+  /**
+   * Returns the first element whose types the layout reads that does not resolve yet, or {@code
+   * null}: a class literal in the component's {@code modules} or a module's {@code includes} or
+   * {@code subcomponents}, a binding method's or module constructor's signature, or a builder
+   * setter's parameter.
+   */
+  private Element findUnresolvedType(
+      TypeElement rootComponent, List<TypeElement> listed, TypeElement componentBuilder) {
+    if (hasUnresolvedClassLiteral(rootComponent, ctx.knownTypes.daggerComponent, "modules")) {
+      return rootComponent;
     }
     Set<TypeElement> all = new LinkedHashSet<>();
     for (TypeElement module : listed) all.addAll(tree(module));
     for (TypeElement module : all) {
       for (TypeElement type : typeHierarchy(ctx, module)) {
-        if (hasPendingClassLiteral(type, ctx.knownTypes.daggerModule, "includes")
-            || hasPendingClassLiteral(type, ctx.knownTypes.daggerModule, "subcomponents")) {
-          return true;
+        if (hasUnresolvedClassLiteral(type, ctx.knownTypes.daggerModule, "includes")
+            || hasUnresolvedClassLiteral(type, ctx.knownTypes.daggerModule, "subcomponents")) {
+          return type;
+        }
+      }
+      for (ExecutableElement method : methods(module)) {
+        if (hasUnresolvedSignature(method)) return method;
+      }
+      for (Element enclosed : module.getEnclosedElements()) {
+        if (enclosed.getKind() == ElementKind.CONSTRUCTOR
+            && hasUnresolvedSignature((ExecutableElement) enclosed)) {
+          return enclosed;
         }
       }
     }
-    return false;
+    if (componentBuilder != null) {
+      for (Element member : elements.getAllMembers(componentBuilder)) {
+        if (member.getKind() == ElementKind.METHOD
+            && hasUnresolvedSignature((ExecutableElement) member)) {
+          return member;
+        }
+      }
+    }
+    return null;
   }
 
-  private boolean hasPendingClassLiteral(Element element, TypeElement annotation, String member) {
-    for (String name : ctx.annotationUtils.unresolvedClassValues(element, annotation, member)) {
-      if (OWN_GENERATED_NAMES.stream().noneMatch(name::endsWith)) return true;
+  private boolean hasUnresolvedClassLiteral(
+      Element element, TypeElement annotation, String member) {
+    return !ctx.annotationUtils.unresolvedClassValues(element, annotation, member).isEmpty();
+  }
+
+  private static boolean hasUnresolvedSignature(ExecutableElement executable) {
+    if (isUnresolved(executable.getReturnType())) return true;
+    for (VariableElement parameter : executable.getParameters()) {
+      if (isUnresolved(parameter.asType())) return true;
     }
-    return false;
+    return executable.getThrownTypes().stream().anyMatch(ModuleLayout::isUnresolved);
+  }
+
+  /** Returns {@code true} if {@code type}, or a type it is built from, does not resolve. */
+  private static boolean isUnresolved(TypeMirror type) {
+    return switch (type.getKind()) {
+      case ERROR -> true;
+      case ARRAY -> isUnresolved(((javax.lang.model.type.ArrayType) type).getComponentType());
+      case DECLARED ->
+          ((DeclaredType) type).getTypeArguments().stream().anyMatch(ModuleLayout::isUnresolved);
+      case WILDCARD -> {
+        javax.lang.model.type.WildcardType wildcard = (javax.lang.model.type.WildcardType) type;
+        yield (wildcard.getExtendsBound() != null && isUnresolved(wildcard.getExtendsBound()))
+            || (wildcard.getSuperBound() != null && isUnresolved(wildcard.getSuperBound()));
+      }
+      default -> false;
+    };
+  }
+
+  private String describeLocation(Element element) {
+    return switch (element.getKind()) {
+      case METHOD ->
+          "method "
+              + ((TypeElement) element.getEnclosingElement()).getQualifiedName()
+              + "."
+              + element.getSimpleName()
+              + "()";
+      case CONSTRUCTOR ->
+          "the constructor of " + ((TypeElement) element.getEnclosingElement()).getQualifiedName();
+      default ->
+          "the @Module or @Component annotation of " + ((TypeElement) element).getQualifiedName();
+    };
   }
 
   /**
@@ -264,49 +329,45 @@ final class ModuleLayout {
 
   /**
    * A split module is never installed, so its includes and subcomponents are re-declared on the
-   * generated halves, in its package. Reports a class literal that still does not resolve in the
-   * final round, which would be silently lost, and one inherited from a superclass in another
-   * package that the split module's package cannot access.
+   * generated halves, in its package. Reports one that the generated modules cannot reference, such
+   * as a package-private module inherited from a superclass in another package.
    */
   private void validateDeclarations(TypeElement module) {
     for (TypeElement type : typeHierarchy(ctx, module)) {
       for (String member : List.of("includes", "subcomponents")) {
-        if (!ctx.annotationUtils
-            .unresolvedClassValues(type, ctx.knownTypes.daggerModule, member)
-            .isEmpty()) {
+        for (TypeMirror declared :
+            ctx.annotationUtils.getClassArrayValue(type, ctx.knownTypes.daggerModule, member)) {
+          if (!(types.asElement(declared) instanceof TypeElement declaredElement)
+              || isReferenceableFrom(declaredElement, module)) {
+            continue;
+          }
+          String source =
+              type.equals(module)
+                  ? "its " + member + " are re-declared on generated modules in its package"
+                  : "the "
+                      + member
+                      + " it inherits from "
+                      + type.getQualifiedName()
+                      + " are re-declared in its package";
           error(
               "Module "
                   + module.getQualifiedName()
-                  + " is split between the root and per-scenario components, but its @Module("
-                  + member
-                  + " = ...) names a class that does not exist. Check that the class is on the"
-                  + " classpath, or that the annotation processor that generates it runs.",
-              type);
-        }
-        if (type.equals(module)) continue;
-        for (TypeMirror declared :
-            ctx.annotationUtils.getClassArrayValue(type, ctx.knownTypes.daggerModule, member)) {
-          if (types.asElement(declared) instanceof TypeElement declaredElement
-              && !isAccessibleFrom(declaredElement, module)) {
-            error(
-                "Module "
-                    + module.getQualifiedName()
-                    + " is split between the root and per-scenario components, so the "
-                    + member
-                    + " it inherits from "
-                    + type.getQualifiedName()
-                    + " are re-declared in its package, but "
-                    + declaredElement.getQualifiedName()
-                    + " is not accessible there. Make it public.",
-                module);
-          }
+                  + " is split between the root and per-scenario components, so "
+                  + source
+                  + ", but "
+                  + declaredElement.getQualifiedName()
+                  + " is not accessible there. Make it public.",
+              module);
         }
       }
     }
   }
 
-  /** Returns {@code true} if {@code type} can be referenced from {@code module}'s package. */
-  private boolean isAccessibleFrom(TypeElement type, TypeElement module) {
+  /**
+   * Returns {@code true} if {@code type} can be referenced from generated code in {@code module}'s
+   * package, which is not a subclass of anything.
+   */
+  private boolean isReferenceableFrom(TypeElement type, TypeElement module) {
     boolean samePackage = elements.getPackageOf(type).equals(elements.getPackageOf(module));
     for (Element current = type;
         current instanceof TypeElement;
@@ -508,6 +569,13 @@ final class ModuleLayout {
         optionalDeclarationKey(method, member)
             .ifPresent(key -> scenarioOptionalDeclarations.putIfAbsent(key, method));
       }
+      // A subcomponent a scenario module declares is a child of the per-scenario component, so its
+      // creator is only bound there.
+      for (TypeElement subcomponent : declaredSubcomponents(member)) {
+        for (TypeElement creator : subcomponentCreators(subcomponent)) {
+          scenarioKeys.putIfAbsent(key(creator.asType(), creator), subcomponent);
+        }
+      }
     }
 
     Set<Site> movable = new LinkedHashSet<>();
@@ -556,8 +624,6 @@ final class ModuleLayout {
             .ifPresent(key -> scenarioKeys.putIfAbsent(key, site.method()));
         movable.remove(site);
         moved = true;
-        // A move only adds per-scenario keys, so positive answers stay valid.
-        injectMemo.values().removeIf(Optional::isEmpty);
       }
       for (SubcomponentSite site : new ArrayList<>(movableSubcomponents)) {
         if (subcomponentNeedsScenario(site.subcomponent()) == null) continue;
@@ -568,8 +634,11 @@ final class ModuleLayout {
         }
         movableSubcomponents.remove(site);
         moved = true;
-        injectMemo.values().removeIf(Optional::isEmpty);
       }
+      // A move only adds per-scenario keys, so positive answers stay valid. Negative ones are
+      // dropped once per pass rather than per move: a binding that a stale answer kept on the root
+      // in this pass is reconsidered in the next one.
+      if (moved) injectMemo.values().removeIf(Optional::isEmpty);
     }
   }
 
@@ -713,6 +782,7 @@ final class ModuleLayout {
               typeMirrors(rootSubcomponents.get(module)),
               typeMirrors(scenarioSubcomponents.get(module)),
               listedSplitModules.contains(module),
+              splitModules.contains(module),
               rootIncludes,
               scenarioIncludes,
               splitIncludes));
@@ -1013,6 +1083,29 @@ final class ModuleLayout {
    * a key that is only bound per scenario.
    */
   private Element subcomponentNeedsScenario(TypeElement subcomponent) {
+    SubcomponentGraph graph =
+        subcomponentGraphs.computeIfAbsent(subcomponent, this::subcomponentGraph);
+    for (Dependency dependency : graph.dependencies()) {
+      if (graph.ownKeys().contains(dependency.key())
+          || (dependency.collectionKey() != null
+              && graph.ownKeys().contains(dependency.collectionKey()))) {
+        continue;
+      }
+      Element provider = scenarioProvider(dependency);
+      if (provider != null) return provider;
+    }
+    return null;
+  }
+
+  /**
+   * What a subcomponent binds itself (from its modules and creator) and what its entry points,
+   * injected members and module bindings depend on.
+   */
+  private record SubcomponentGraph(Set<String> ownKeys, List<Dependency> dependencies) {}
+
+  private final Map<TypeElement, SubcomponentGraph> subcomponentGraphs = new HashMap<>();
+
+  private SubcomponentGraph subcomponentGraph(TypeElement subcomponent) {
     Set<String> ownKeys = new HashSet<>();
     List<Dependency> dependencies = new ArrayList<>();
     Set<TypeElement> modules = new LinkedHashSet<>();
@@ -1061,15 +1154,7 @@ final class ModuleLayout {
         dependencies.addAll(memberDependencies(injected));
       }
     }
-    for (Dependency dependency : dependencies) {
-      if (ownKeys.contains(dependency.key())
-          || (dependency.collectionKey() != null && ownKeys.contains(dependency.collectionKey()))) {
-        continue;
-      }
-      Element provider = scenarioProvider(dependency);
-      if (provider != null) return provider;
-    }
-    return null;
+    return new SubcomponentGraph(ownKeys, dependencies);
   }
 
   private boolean isSubcomponentOrCreator(Element element) {
@@ -1251,10 +1336,12 @@ final class ModuleLayout {
     String collectionKey = isCollection(boxedType) ? key(normalised(boxedType), annotated) : null;
     String optionalKey = null;
     if (boxedType instanceof DeclaredType optional
-        && rawName(optional).equals("java.util.Optional")
+        && OPTIONAL_TYPES.contains(rawName(optional))
         && optional.getTypeArguments().size() == 1) {
+      // @BindsOptionalOf satisfies both java.util.Optional and Guava's Optional; declarations are
+      // keyed by the java.util form.
       TypeMirror value = boxed(unwrapFramework(optional.getTypeArguments().getFirst()));
-      TypeElement optionalElement = (TypeElement) optional.asElement();
+      TypeElement optionalElement = elements.getTypeElement("java.util.Optional");
       optionalKey = key(types.getDeclaredType(optionalElement, value), annotated);
     }
     return new Dependency(
@@ -1264,6 +1351,9 @@ final class ModuleLayout {
         boxedType,
         isQualified(ctx, annotated));
   }
+
+  private static final Set<String> OPTIONAL_TYPES =
+      Set.of("java.util.Optional", "com.google.common.base.Optional");
 
   private static final Set<String> FRAMEWORK_TYPES =
       Set.of("jakarta.inject.Provider", "javax.inject.Provider", "dagger.Lazy");

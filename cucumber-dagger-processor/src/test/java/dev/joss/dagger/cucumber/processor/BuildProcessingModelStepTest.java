@@ -1292,8 +1292,9 @@ class BuildProcessingModelStepTest {
 
     assertThat(compilation)
         .hadErrorContaining(
-            "Module test.MixedModule is split between the root and per-scenario components, but"
-                + " its @Module(includes = ...) names a class that does not exist.");
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: the @Module or"
+                + " @Component annotation of test.MixedModule refers to a type that does not"
+                + " exist");
   }
 
   @Test
@@ -1609,8 +1610,9 @@ class BuildProcessingModelStepTest {
 
     assertThat(compilation)
         .hadErrorContaining(
-            "Module test.LinesModule is split between the root and per-scenario components, but"
-                + " its @Module(includes = ...) names a class that does not exist.");
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: the @Module or"
+                + " @Component annotation of test.LinesModule refers to a type that does not"
+                + " exist");
   }
 
   @Test
@@ -2060,6 +2062,93 @@ class BuildProcessingModelStepTest {
         .hadErrorContaining(
             "Binding RootOnly.provideDouble() is installed on the root component but depends on"
                 + " test.SomeService");
+  }
+
+  @Test
+  void bindingSignatureWithAnUnresolvedTypeIsReported() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton;",
+            "  @Provides @Singleton static NotGeneratedYet provideGen() { return null; }",
+            "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: method"
+                + " test.SomeModule.provideGen() refers to a type that does not exist");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void bindingNeedingTheCreatorOfASubcomponentDeclaredByAScenarioModuleMoves() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ScenarioModule.class, test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Child",
+                "package test;",
+                "@dagger.Subcomponent",
+                "public interface Child {",
+                "  @dagger.Subcomponent.Builder interface Builder { Child build(); }",
+                "}"),
+            module(
+                "ScenarioModule",
+                "@Module(subcomponents = Child.class)",
+                "public class ScenarioModule {",
+                "  @Provides @ScenarioScope static Double provideDouble() { return 1.0; }",
+                "}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long provideLong(Child.Builder builder) { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(names(split(captured.get().value(), "MixedModule").scenarioMethods()))
+        .containsExactly("provide", "provideLong");
+  }
+
+  @Test
+  void guavaOptionalOfAPerScenarioOptionalDeclarationMoves() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ScenarioModule.class, test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "ScenarioModule",
+                "@Module",
+                "public abstract class ScenarioModule {",
+                "  @dagger.BindsOptionalOf abstract Character optionalChar();",
+                "  @Provides @ScenarioScope static Double provideDouble() { return 1.0; }",
+                "}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long provideLong(",
+                "      com.google.common.base.Optional<Character> c) { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(names(split(captured.get().value(), "MixedModule").scenarioMethods()))
+        .containsExactly("provide", "provideLong");
   }
 
   private static SplitModule split(ProcessingModel model, String simpleName) {

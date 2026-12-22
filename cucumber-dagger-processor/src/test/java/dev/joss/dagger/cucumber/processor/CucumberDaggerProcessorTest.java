@@ -1399,7 +1399,92 @@ class CucumberDaggerProcessorTest {
 
     assertThat(compilation)
         .hadErrorContaining(
-            "Module test.Mixed is split between the root and per-scenario components, but its"
-                + " @Module(includes = ...) names a class that does not exist.");
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: the @Module or"
+                + " @Component annotation of test.Mixed refers to a type that does not exist");
+  }
+
+  /** Generates {@code other.Gen} in the first round, as another annotation processor would. */
+  @javax.annotation.processing.SupportedAnnotationTypes("*")
+  static final class GeneratedTypeProcessor extends javax.annotation.processing.AbstractProcessor {
+    private boolean done = false;
+
+    @Override
+    public javax.lang.model.SourceVersion getSupportedSourceVersion() {
+      return javax.lang.model.SourceVersion.latestSupported();
+    }
+
+    @Override
+    public boolean process(
+        java.util.Set<? extends javax.lang.model.element.TypeElement> _annotations,
+        javax.annotation.processing.RoundEnvironment _roundEnv) {
+      if (done) return false;
+      done = true;
+      try (java.io.Writer writer =
+          processingEnv.getFiler().createSourceFile("other.Gen").openWriter()) {
+        writer.write("package other;\npublic class Gen {}\n");
+      } catch (java.io.IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+      return false;
+    }
+  }
+
+  @Test
+  void splitModuleUsingATypeGeneratedInAnotherPackageWaitsForIt() throws Exception {
+    Compilation compilation =
+        javac()
+            .withProcessors(new CucumberDaggerProcessor(), new GeneratedTypeProcessor())
+            .compile(
+                COMPONENT_WITH_MIXED,
+                JavaFileObjects.forSourceLines(
+                    "test.Mixed",
+                    "package test;",
+                    "import dagger.Module;",
+                    "import dagger.Provides;",
+                    "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                    "import other.Gen;",
+                    "@Module",
+                    "public class Mixed {",
+                    "  @Provides @jakarta.inject.Singleton static Gen gen() { return new Gen(); }",
+                    "  @Provides @ScenarioScope static String name(Gen gen) { return \"\"; }",
+                    "}"));
+
+    // The delegates are generated once other.Gen exists, so they import it and compile.
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Mixed_CucumberRootBindings"))
+        .contains("import other.Gen;");
+  }
+
+  @Test
+  void moduleSplitOnlyBecauseOfItsIncludesSaysSoInItsGeneratedJavadoc() throws Exception {
+    Compilation compilation =
+        compile(
+            COMPONENT_WITH_MIXED,
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Lines",
+                "package test;",
+                "@dagger.Module",
+                "public class Lines {",
+                "  @dagger.Provides static Long lines(SomeService service) { return 1L; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module(includes = Lines.class)",
+                "public class Mixed {",
+                "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Lines_CucumberRootBindings"))
+        .contains("Lines is included by a module that mixes scopes")
+        .doesNotContain("Lines mixes");
   }
 }

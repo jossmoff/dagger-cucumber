@@ -10,7 +10,8 @@
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
 | `Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario` | A `@Singleton` binding depends on a `@ScenarioScope` one |
 | `Module X mixes @ScenarioScope with other scopes and has instance @Provides methods` | A split module without a constructor the processor can call |
-| `Module X is split between the root and per-scenario components, but its @Module(includes = ...) names a class that does not exist` | A split module includes a class that never appears, not even from another annotation processor |
+| `cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist` | A module includes, or a binding uses, a class that never appears, not even from another annotation processor |
+| `@Component.Builder is missing setters for required modules or components: [X]` | A mixed module with constructor arguments has no setter on your own builder |
 | `... are re-declared in its package, but Y is not accessible there` | A split module inherits a package-private include or subcomponent from another package |
 | `Module X is included by a module that mixes @ScenarioScope with other scopes ... but a scenario module also installs it` | One module needs splitting but a scenario module also includes it |
 | `Modules X and Y are both split ... would generate the same delegate module names` | Nested `Outer.Inner` and top-level `Outer_Inner` modules are both split |
@@ -111,11 +112,19 @@ The same error reads `Module X is split because it is included by a module that 
 
 ---
 
-## "Module X is split ..., but its @Module(includes = ...) names a class that does not exist"
+## "cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist"
 
-**Cause.** A split module is never installed; its `includes` and `subcomponents` are re-declared on generated modules. The processor waits for modules that other annotation processors generate, but this class still did not exist when compilation finished.
+**Cause.** Modules are laid out by everything they include and every type their bindings use, so the processor waits for types that other annotation processors generate. This one still did not exist when compilation finished. javac usually reports the missing class as well.
 
 **Fix.** Check the class name and that it is on the classpath, or that the annotation processor that generates it is configured.
+
+---
+
+## "@Component.Builder is missing setters for required modules or components: [X]"
+
+**Cause.** Dagger compiles your own `@Component` too, with the mixed module installed whole. A module without a no-argument constructor needs a builder setter there, even though cucumber-dagger creates the module itself.
+
+**Fix.** Add a setter for the module to your `@Component.Builder`, for example `Builder shopModule(ShopModule module);`. The generated builder leaves it out and the runtime never calls it.
 
 ---
 
