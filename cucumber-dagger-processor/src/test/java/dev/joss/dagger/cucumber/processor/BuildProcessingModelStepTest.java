@@ -721,6 +721,177 @@ class BuildProcessingModelStepTest {
     assertThat(model.scopedProvisionMethods()).isEmpty();
   }
 
+  @Test
+  void moduleOnlyReachableFromScenarioModuleCountsAsScenarioOnlyForPlacement() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class, test.ScenarioModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "MixedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class MixedModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long provideConsumer(String helper) { return 1L; }",
+                "}"),
+            module(
+                "ScenarioModule",
+                "@Module(includes = HelperModule.class)",
+                "public class ScenarioModule {",
+                "  @Provides @ScenarioScope static Short provideShort() { return 1; }",
+                "}"),
+            module(
+                "HelperModule",
+                "@Module",
+                "public class HelperModule {",
+                "  @Provides static String provideHelper() { return \"helper\"; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "MixedModule");
+    assertThat(names(split.scenarioMethods())).containsExactly("provide", "provideConsumer");
+    assertThat(names(split.rootMethods())).containsExactly("provideCount");
+  }
+
+  @Test
+  void consumersOfMultibindingsWithScenarioContributionsMoveToScenarioSide() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import dagger.multibindings.*; import jakarta.inject.*; import java.util.*;",
+            "  @Provides @IntoSet @ScenarioScope static String provideTag() { return \"t\"; }",
+            "  @Provides @IntoSet @Singleton static String provideRootTag() { return \"r\"; }",
+            "  @Provides static Long provideJoined(Set<String> tags) { return 1L; }",
+            "  @Provides @Singleton static Short provideRootSize(Set<String> tags) { return 1; }",
+            "  @Provides @IntoMap @StringKey(\"a\") @ScenarioScope",
+            "  static Double provideEntry() { return 1.0; }",
+            "  @Provides static Character provideMapUser(Map<String, Provider<Double>> m) {",
+            "    return 'c';",
+            "  }");
+
+    // A root singleton may consume the root-side set; only the unscoped consumers move.
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.rootMethods())).containsExactly("provideRootTag", "provideRootSize");
+    assertThat(names(split.scenarioMethods()))
+        .containsExactly("provideTag", "provideEntry", "provideJoined", "provideMapUser");
+  }
+
+  @Test
+  void dependenciesThroughInjectConstructorsAndMembersAreFollowed() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.SomeModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Helper",
+                "package test;",
+                "public class Helper {",
+                "  @jakarta.inject.Inject Helper(SomeService service) {}",
+                "}"),
+            source(
+                "test.FieldHelper",
+                "package test;",
+                "public class FieldHelper {",
+                "  @jakarta.inject.Inject SomeService service;",
+                "  @jakarta.inject.Inject FieldHelper() {}",
+                "}"),
+            module(
+                "SomeModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SomeModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long provideReceipt(Helper helper) { return 1L; }",
+                "  @Provides static Short provideOther(FieldHelper helper) { return 1; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.scenarioMethods()))
+        .containsExactly("provide", "provideReceipt", "provideOther");
+  }
+
+  @Test
+  void rootSingletonDependingOnScenarioBindingThroughInjectClassHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.SomeModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Helper",
+                "package test;",
+                "public class Helper {",
+                "  @jakarta.inject.Inject Helper(SomeService service) {}",
+                "}"),
+            module(
+                "SomeModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SomeModule {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides @Singleton static Integer provideCount(Helper helper) { return 1; }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Binding SomeModule.provideCount() is installed on the root component but depends on"
+                + " test.Helper, which is only bound per scenario (by SomeModule.provide())");
+  }
+
+  @Test
+  void qualifiersAreComparedByValueIncludingDefaults() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named; import jakarta.inject.Singleton;",
+            "  @Provides @Singleton static Integer provideCount() { return 1; }",
+            "  @Provides @ScenarioScope @Named",
+            "  static SomeService provide() { return new SomeService(); }",
+            "  @Provides static Long provideUser(@Named(\"\") SomeService service) { return 1L; }");
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.scenarioMethods())).containsExactly("provide", "provideUser");
+  }
+
+  @Test
+  void explicitlyBoundOptionalIsNotUnwrapped() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton; import java.util.Optional;",
+            "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton static Optional<SomeService> provideOptional() {",
+            "    return Optional.empty();",
+            "  }",
+            "  @Provides @Singleton static Integer provideUser(Optional<SomeService> service) {",
+            "    return 1;",
+            "  }");
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.rootMethods())).containsExactly("provideOptional", "provideUser");
+  }
+
   private static SplitModule split(ProcessingModel model, String simpleName) {
     return model.splitModules().stream()
         .filter(s -> s.module().getSimpleName().contentEquals(simpleName))

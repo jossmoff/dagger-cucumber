@@ -512,6 +512,107 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
+  void splitModuleKeepsSubcomponentDeclarationsOnRootSide() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Outer.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Child",
+                "package test;",
+                "import dagger.Subcomponent;",
+                "@Subcomponent",
+                "public interface Child {",
+                "  @Subcomponent.Builder interface Builder { Child build(); }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Inner",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Inner {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Outer",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module(includes = Inner.class, subcomponents = Child.class)",
+                "public class Outer {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    // Outer has no root-side bindings of its own, but its subcomponent declaration must survive.
+    assertThat(compilation)
+        .generatedSourceFile("test.Outer_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("subcomponents = {Child.class}");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .contains("Outer_CucumberRootBindings.class");
+  }
+
+  @Test
+  void inheritedStaticBindingsAreCalledThroughTheSplitModule() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.base.Base",
+                "package test.base;",
+                "import dagger.Provides;",
+                "import jakarta.inject.Singleton;",
+                "abstract class Base {",
+                "  @Provides @Singleton public static String provideName() { return \"name\"; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.base.PublicMiddle",
+                "package test.base;",
+                "public abstract class PublicMiddle extends Base {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public class Mixed extends test.base.PublicMiddle {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // The package-private Base is not accessible from package test, so the generated call must
+    // go through Mixed; the generated sources are compiled, so Base.provideName() would fail.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("return Mixed.provideName()");
+  }
+
+  @Test
   void stepDefsWithSameSimpleNameInDifferentPackagesGetUniqueProvisionMethods() {
     Compilation compilation =
         compile(

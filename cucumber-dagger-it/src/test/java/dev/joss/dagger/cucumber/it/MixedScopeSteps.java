@@ -27,6 +27,9 @@ public final class MixedScopeSteps {
   private final AtomicInteger scenarioOnly;
   private final String bindsName;
   private final AppConfig appConfig;
+  private final MixedScopeModule.Summary summary;
+  private final int tagCount;
+  private final MixedScopeModule.Child.Builder childBuilder;
 
   @Inject
   public MixedScopeSteps(
@@ -39,7 +42,10 @@ public final class MixedScopeSteps {
       @Named("mixedRootOnly") String rootOnly,
       @Named("mixedScenarioOnly") AtomicInteger scenarioOnly,
       @Named("mixedBindsName") String bindsName,
-      AppConfig appConfig) {
+      AppConfig appConfig,
+      MixedScopeModule.Summary summary,
+      @Named("mixedTagCount") Integer tagCount,
+      MixedScopeModule.Child.Builder childBuilder) {
     this.registry = registry;
     this.basket = basket;
     this.secondary = secondary;
@@ -50,6 +56,24 @@ public final class MixedScopeSteps {
     this.scenarioOnly = scenarioOnly;
     this.bindsName = bindsName;
     this.appConfig = appConfig;
+    this.summary = summary;
+    this.tagCount = tagCount;
+    this.childBuilder = childBuilder;
+  }
+
+  @Then("the mixed summary shows {int} item(s)")
+  public void theMixedSummaryShows(int expected) {
+    assertThat(summary.reader().items()).isEqualTo(expected);
+  }
+
+  @Then("the mixed tag count is {int}")
+  public void theMixedTagCountIs(int expected) {
+    assertThat(tagCount).isEqualTo(expected);
+  }
+
+  @Then("the mixed module's subcomponent can be built")
+  public void theMixedModulesSubcomponentCanBeBuilt() {
+    assertThat(childBuilder.build().prefix()).isEqualTo("mixed");
   }
 
   @When("I add an item to the mixed basket")

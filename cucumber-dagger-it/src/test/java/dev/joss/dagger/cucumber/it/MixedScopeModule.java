@@ -3,10 +3,13 @@ package dev.joss.dagger.cucumber.it;
 import dagger.Binds;
 import dagger.Module;
 import dagger.Provides;
+import dagger.Subcomponent;
 import dagger.multibindings.IntoSet;
 import dev.joss.dagger.cucumber.api.ScenarioScope;
+import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -22,7 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       scenario binding (moves to the scenario side);
  *   <li>{@code @IntoSet} contributions from both sides to one qualified set;
  *   <li>nested modules included from a mixed module: a pure-root one, a pure-scenario one, and an
- *       abstract mixed one with a scenario-scoped {@code @Binds}.
+ *       abstract mixed one with a scenario-scoped {@code @Binds};
+ *   <li>an unscoped binding that needs the scenario only through an {@code @Inject} class, and one
+ *       that consumes a set with per-scenario contributions (both move to the scenario side);
+ *   <li>a {@code @Module(subcomponents = ...)} declaration, kept on the root side.
  * </ul>
  */
 @Module(
@@ -30,7 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
       MixedScopeModule.RootOnly.class,
       MixedScopeModule.ScenarioOnly.class,
       MixedScopeModule.MixedBinds.class
-    })
+    },
+    subcomponents = MixedScopeModule.Child.class)
 public final class MixedScopeModule {
 
   /** Number of times this module has been constructed in the current JVM. */
@@ -71,6 +78,17 @@ public final class MixedScopeModule {
   @Provides
   static Receipt provideReceipt(Basket basket, Registry registry) {
     return new Receipt(basket, registry);
+  }
+
+  @Provides
+  static Summary provideSummary(BasketReader reader) {
+    return new Summary(reader);
+  }
+
+  @Provides
+  @Named("mixedTagCount")
+  static Integer provideTagCount(@Named("mixedTags") Set<String> tags) {
+    return tags.size();
   }
 
   @Provides
@@ -149,6 +167,39 @@ public final class MixedScopeModule {
 
     AppConfig appConfig() {
       return appConfig;
+    }
+  }
+
+  /** Unscoped {@code @Inject} class that needs the per-scenario {@link Basket}. */
+  public static final class BasketReader {
+    private final Basket basket;
+
+    @Inject
+    BasketReader(Basket basket) {
+      this.basket = basket;
+    }
+
+    int items() {
+      return basket.items();
+    }
+  }
+
+  /**
+   * Unscoped, and needs the scenario only through {@link BasketReader}'s {@code @Inject}
+   * constructor, so it must be placed per scenario.
+   */
+  public record Summary(BasketReader reader) {}
+
+  /** A user subcomponent declared by the mixed module; its builder must stay injectable. */
+  @Subcomponent
+  public interface Child {
+    @Named("mixedPrefix")
+    String prefix();
+
+    /** Builder for {@link Child}. */
+    @Subcomponent.Builder
+    interface Builder {
+      Child build();
     }
   }
 

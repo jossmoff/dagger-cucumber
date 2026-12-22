@@ -12,6 +12,7 @@ Feature: Modules that mix @ScenarioScope with other scopes
     Then the mixed basket has 1 item
     And the mixed alias basket has 1 item
     And the mixed receipt shows 1 item
+    And the mixed summary shows 1 item
     And the secondary mixed basket has 0 items
 
   Scenario: Scenario-side bindings of a mixed module are fresh for each scenario
@@ -21,6 +22,10 @@ Feature: Modules that mix @ScenarioScope with other scopes
 
   Scenario: Multibinding contributions from both sides are merged per scenario
     Then the mixed tags are "root" and "scenario"
+    And the mixed tag count is 2
+
+  Scenario: A subcomponent declared by a mixed module stays injectable
+    Then the mixed module's subcomponent can be built
 
   Scenario: Modules included by a mixed module keep their own placement
     When I increment the scenario-only counter
