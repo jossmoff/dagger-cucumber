@@ -35,6 +35,48 @@ final class KnownTypes {
   /** {@code dagger.Binds} */
   final TypeElement daggerBinds;
 
+  /** {@code dagger.BindsOptionalOf} */
+  final TypeElement daggerBindsOptionalOf;
+
+  /** {@code dagger.multibindings.Multibinds} */
+  final TypeElement daggerMultibinds;
+
+  /** {@code dagger.multibindings.IntoSet} */
+  final TypeElement daggerIntoSet;
+
+  /** {@code dagger.multibindings.IntoMap} */
+  final TypeElement daggerIntoMap;
+
+  /** {@code dagger.multibindings.ElementsIntoSet} */
+  final TypeElement daggerElementsIntoSet;
+
+  /** {@code dagger.BindsInstance} */
+  final TypeElement daggerBindsInstance;
+
+  /** {@code dagger.MapKey} */
+  final TypeElement daggerMapKey;
+
+  /** {@code dagger.Subcomponent} */
+  final TypeElement daggerSubcomponent;
+
+  /** {@code dagger.Subcomponent.Builder} */
+  final TypeElement daggerSubcomponentBuilder;
+
+  /** {@code dagger.Subcomponent.Factory} */
+  final TypeElement daggerSubcomponentFactory;
+
+  /** {@code dagger.assisted.AssistedFactory} */
+  final TypeElement daggerAssistedFactory;
+
+  /** {@code dagger.assisted.AssistedInject} */
+  final TypeElement daggerAssistedInject;
+
+  /** {@code dagger.assisted.Assisted} */
+  final TypeElement daggerAssisted;
+
+  /** {@code javax.inject.Inject} - legacy injection annotation, still accepted by Dagger */
+  final TypeElement javaxInject;
+
   /** {@code dagger.Reusable} - a scope that Dagger allows in any component */
   final TypeElement daggerReusable;
 
@@ -67,6 +109,20 @@ final class KnownTypes {
     daggerModule = elements.getTypeElement("dagger.Module");
     daggerProvides = elements.getTypeElement("dagger.Provides");
     daggerBinds = elements.getTypeElement("dagger.Binds");
+    daggerBindsOptionalOf = elements.getTypeElement("dagger.BindsOptionalOf");
+    daggerMultibinds = elements.getTypeElement("dagger.multibindings.Multibinds");
+    daggerIntoSet = elements.getTypeElement("dagger.multibindings.IntoSet");
+    daggerIntoMap = elements.getTypeElement("dagger.multibindings.IntoMap");
+    daggerElementsIntoSet = elements.getTypeElement("dagger.multibindings.ElementsIntoSet");
+    daggerBindsInstance = elements.getTypeElement("dagger.BindsInstance");
+    daggerMapKey = elements.getTypeElement("dagger.MapKey");
+    daggerSubcomponent = elements.getTypeElement("dagger.Subcomponent");
+    daggerSubcomponentBuilder = elements.getTypeElement("dagger.Subcomponent.Builder");
+    daggerSubcomponentFactory = elements.getTypeElement("dagger.Subcomponent.Factory");
+    daggerAssistedFactory = elements.getTypeElement("dagger.assisted.AssistedFactory");
+    daggerAssistedInject = elements.getTypeElement("dagger.assisted.AssistedInject");
+    daggerAssisted = elements.getTypeElement("dagger.assisted.Assisted");
+    javaxInject = elements.getTypeElement("javax.inject.Inject");
     daggerReusable = elements.getTypeElement("dagger.Reusable");
     jakartaInject = elements.getTypeElement("jakarta.inject.Inject");
     jakartaScope = elements.getTypeElement("jakarta.inject.Scope");

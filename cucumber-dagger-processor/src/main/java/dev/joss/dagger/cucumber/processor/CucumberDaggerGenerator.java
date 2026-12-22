@@ -11,15 +11,19 @@ import com.palantir.javapoet.TypeSpec;
 import com.palantir.javapoet.WildcardTypeName;
 import java.io.IOException;
 import java.io.Writer;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.ProcessingEnvironment;
-import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
 import javax.tools.FileObject;
@@ -52,30 +56,74 @@ final class CucumberDaggerGenerator {
    * {@code @CucumberDaggerConfiguration} element is found.
    */
   void generate(ProcessingModel model) {
+    generateSplitModules(model);
     generateGeneratedScopedModule(model);
     generateGeneratedScopedComponent(model);
-    generateCucumberDaggerModule(model);
+    generateCucumberDaggerModule(model.rootPackage(), model.rootComponent());
     generateComponentResolver(model);
     generateCucumberRootComponent(model);
     generateServiceFile(model);
   }
 
   /**
+   * Generates the root-side and scenario-side delegate modules (and module instance holders) for
+   * every user module that mixes {@code @ScenarioScope} with other scopes.
+   */
+  private void generateSplitModules(ProcessingModel model) {
+    if (model.splitModules().isEmpty()) return;
+    SplitModuleGenerator generator = new SplitModuleGenerator(processingEnv);
+    List<AnnotationSpec> wrapperScopes = wrapperScopes(model);
+    // Only used for root module instances, which make the wrapper scoped.
+    AnnotationSpec instanceScope = wrapperScopes.isEmpty() ? null : wrapperScopes.getFirst();
+    for (SplitModule split : model.splitModules()) {
+      String packageName =
+          processingEnv
+              .getElementUtils()
+              .getPackageOf(split.module())
+              .getQualifiedName()
+              .toString();
+      for (TypeSpec type : generator.generate(split, instanceScope)) {
+        writeJavaFile(packageName, type, split.module());
+      }
+    }
+  }
+
+  /**
+   * Returns the scopes of the generated root wrapper component: the root component's own scopes;
+   * else the scopes of the scoped bindings split modules install on the root; else {@code
+   * jakarta.inject.Singleton} if a split module is instantiated once for the root; else none. The
+   * first one also scopes the root module instances.
+   */
+  private static List<AnnotationSpec> wrapperScopes(ProcessingModel model) {
+    if (!model.scopeAnnotations().isEmpty()) {
+      return model.scopeAnnotations().stream().map(AnnotationSpec::get).toList();
+    }
+    if (!model.splitRootScopes().isEmpty()) {
+      return model.splitRootScopes().stream().map(AnnotationSpec::get).toList();
+    }
+    return model.needsRootModuleInstance()
+        ? List.of(AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build())
+        : List.of();
+  }
+
+  /**
    * Generates {@code GeneratedScopedModule} - a Dagger {@code @Module} used by {@code
-   * GeneratedScopedComponent}. If the user has provided scoped modules (containing
-   * {@code @Provides @ScenarioScope} methods), they are listed in the {@code includes} attribute.
+   * GeneratedScopedComponent}. It includes the user's scenario-scoped modules and the generated
+   * scenario-side modules of split modules.
    */
   private void generateGeneratedScopedModule(ProcessingModel model) {
     AnnotationSpec.Builder moduleAnnotation =
         AnnotationSpec.builder(ClassName.get("dagger", "Module"));
-    if (!model.userScopedModules().isEmpty()) {
-      CodeBlock.Builder includes = CodeBlock.builder().add("{");
-      for (int i = 0; i < model.userScopedModules().size(); i++) {
-        if (i > 0) includes.add(", ");
-        includes.add("$T.class", ClassName.get(model.userScopedModules().get(i)));
+    List<ClassName> scenarioModules = new ArrayList<>();
+    model.userScopedModules().forEach(m -> scenarioModules.add(ClassName.get(m)));
+    for (SplitModule split : model.splitModules()) {
+      // Split modules included by another split module are reached through its halves.
+      if (split.listed()) {
+        scenarioModules.add(SplitModuleGenerator.scenarioBindingsName(split.module()));
       }
-      includes.add("}");
-      moduleAnnotation.addMember("includes", includes.build());
+    }
+    if (!scenarioModules.isEmpty()) {
+      moduleAnnotation.addMember("includes", SplitModuleGenerator.classLiterals(scenarioModules));
     }
 
     TypeSpec moduleType =
@@ -151,11 +199,10 @@ final class CucumberDaggerGenerator {
    * subcomponent and provides the raw-type {@code ScenarioScopedComponent.Builder} binding that
    * bridges the generated builder to the interface method on {@code CucumberDaggerComponent}.
    */
-  private void generateCucumberDaggerModule(ProcessingModel model) {
-    ClassName generatedScopedComponentName =
-        ClassName.get(model.rootPackage(), "GeneratedScopedComponent");
+  void generateCucumberDaggerModule(String rootPackage, TypeElement rootComponent) {
+    ClassName generatedScopedComponentName = ClassName.get(rootPackage, "GeneratedScopedComponent");
     ClassName generatedScopedBuilderName =
-        ClassName.get(model.rootPackage(), "GeneratedScopedComponent", "Builder");
+        ClassName.get(rootPackage, "GeneratedScopedComponent", "Builder");
     ClassName scenarioScopedBuilderName =
         ClassName.get(API_PKG, "ScenarioScopedComponent", "Builder");
 
@@ -188,7 +235,7 @@ final class CucumberDaggerGenerator {
             .addMethod(providesMethod)
             .build();
 
-    writeJavaFile(model.rootPackage(), moduleType, model.rootComponent());
+    writeJavaFile(rootPackage, moduleType, rootComponent);
   }
 
   /**
@@ -298,30 +345,35 @@ final class CucumberDaggerGenerator {
     ClassName cucumberDaggerComponentName = ClassName.get(API_PKG, "CucumberDaggerComponent");
     ClassName cucumberDaggerModuleName = ClassName.get(model.rootPackage(), "CucumberDaggerModule");
 
-    // Scoped modules are included by GeneratedScopedModule (subcomponent) - exclude them here to
-    // avoid Dagger's "module repeated in subcomponent" error.
-    Set<String> scopedModuleNames = new HashSet<>();
+    // Scenario-scoped modules are included by GeneratedScopedModule (subcomponent), and split
+    // modules are replaced by their generated halves - exclude both here. A scoped module repeated
+    // in the subcomponent would be rejected by Dagger.
+    Set<String> excludedModuleNames = new HashSet<>();
     for (TypeElement m : model.userScopedModules()) {
-      scopedModuleNames.add(m.getQualifiedName().toString());
+      excludedModuleNames.add(m.getQualifiedName().toString());
+    }
+    for (SplitModule split : model.splitModules()) {
+      excludedModuleNames.add(split.module().getQualifiedName().toString());
     }
 
-    CodeBlock.Builder modulesBlock = CodeBlock.builder().add("{");
-    boolean first = true;
+    Set<TypeName> rootModules = new LinkedHashSet<>();
     for (TypeMirror moduleMirror : model.userModules()) {
       TypeElement moduleElement =
           (TypeElement) processingEnv.getTypeUtils().asElement(moduleMirror);
       if (moduleElement != null
-          && scopedModuleNames.contains(moduleElement.getQualifiedName().toString())) continue;
-      if (!first) modulesBlock.add(", ");
-      first = false;
-      modulesBlock.add("$T.class", TypeName.get(moduleMirror));
+          && excludedModuleNames.contains(moduleElement.getQualifiedName().toString())) continue;
+      rootModules.add(TypeName.get(moduleMirror));
     }
-    if (!first) modulesBlock.add(", ");
-    modulesBlock.add("$T.class}", cucumberDaggerModuleName);
+    for (SplitModule split : model.splitModules()) {
+      if (split.listed()) rootModules.add(SplitModuleGenerator.rootBindingsName(split.module()));
+    }
+    rootModules.add(cucumberDaggerModuleName);
+
+    CodeBlock modulesBlock = SplitModuleGenerator.classLiterals(List.copyOf(rootModules));
 
     AnnotationSpec componentAnnotation =
         AnnotationSpec.builder(ClassName.get("dagger", "Component"))
-            .addMember("modules", modulesBlock.build())
+            .addMember("modules", modulesBlock)
             .build();
 
     String simpleName = model.rootComponent().getSimpleName().toString();
@@ -333,32 +385,19 @@ final class CucumberDaggerGenerator {
             .addSuperinterface(cucumberDaggerComponentName)
             .addSuperinterface(ClassName.get(model.rootComponent()));
 
-    for (AnnotationMirror scope : model.scopeAnnotations()) {
-      builder.addAnnotation(AnnotationSpec.get(scope));
-    }
+    // A split module's scoped root-side bindings and its root module instance are installed on the
+    // wrapper, so it needs their scopes even when the user's root component declares none.
+    wrapperScopes(model).forEach(builder::addAnnotation);
 
     // If the user declared @Component.Builder, generate a matching builder on the wrapper that
     // extends the user's builder with a covariant terminal-method return type. This ensures Dagger
     // generates builder() on DaggerGeneratedCucumber{Name} instead of only create().
     if (model.componentBuilder() != null) {
       ClassName wrapperName = ClassName.get(model.rootPackage(), wrapperSimpleName);
-      ClassName userBuilderName = ClassName.get(model.componentBuilder());
-      TypeMirror rootComponentType = model.rootComponent().asType();
-      // Detect the terminal method: the zero-arg method on the builder returning the root
-      // component.
-      String terminalMethodName =
-          model.componentBuilder().getEnclosedElements().stream()
-              .filter(e -> e.getKind() == ElementKind.METHOD)
-              .map(e -> (ExecutableElement) e)
-              .filter(e ->
-                  e.getParameters().isEmpty()
-                      && processingEnv
-                          .getTypeUtils()
-                          .isAssignable(e.getReturnType(), rootComponentType))
-              .map(e -> e.getSimpleName().toString())
-              .findFirst()
-              .orElse(null);
-      if (terminalMethodName == null) {
+      List<ExecutableElement> builderMethods = builderMethods(model.componentBuilder());
+      ExecutableElement terminal =
+          builderMethods.stream().filter(m -> isTerminal(model, m)).findFirst().orElse(null);
+      if (terminal == null) {
         processingEnv
             .getMessager()
             .printMessage(
@@ -370,23 +409,95 @@ final class CucumberDaggerGenerator {
                 model.componentBuilder());
         return;
       }
+      boolean dropsSetters = builderMethods.stream().anyMatch(m -> setsModuleNotOnRoot(model, m));
       TypeSpec wrapperBuilderInterface =
-          TypeSpec.interfaceBuilder("Builder")
-              .addAnnotation(
-                  AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder")).build())
-              .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-              .addSuperinterface(userBuilderName)
-              .addMethod(
-                  MethodSpec.methodBuilder(terminalMethodName)
-                      .addAnnotation(Override.class)
-                      .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
-                      .returns(wrapperName)
-                      .build())
-              .build();
+          dropsSetters
+              ? standaloneBuilder(model, wrapperName, builderMethods)
+              : TypeSpec.interfaceBuilder("Builder")
+                  .addAnnotation(
+                      AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder"))
+                          .build())
+                  .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+                  .addSuperinterface(ClassName.get(model.componentBuilder()))
+                  .addMethod(
+                      MethodSpec.methodBuilder(terminal.getSimpleName().toString())
+                          .addAnnotation(Override.class)
+                          .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                          .returns(wrapperName)
+                          .build())
+                  .build();
       builder.addType(wrapperBuilderInterface);
     }
 
     writeJavaFile(model.rootPackage(), builder.build(), model.rootComponent());
+  }
+
+  /** Returns the builder method's type as a member of the user's builder. */
+  private ExecutableType builderMemberType(ProcessingModel model, ExecutableElement method) {
+    return ModuleLayout.memberType(processingEnv.getTypeUtils(), method, model.componentBuilder());
+  }
+
+  /** The terminal method takes no parameters and returns the root component. */
+  private boolean isTerminal(ProcessingModel model, ExecutableElement method) {
+    return method.getParameters().isEmpty()
+        && processingEnv
+            .getTypeUtils()
+            .isAssignable(
+                builderMemberType(model, method).getReturnType(), model.rootComponent().asType());
+  }
+
+  /**
+   * Returns {@code true} if {@code method} is a setter for a module the wrapper never installs on
+   * the root (a split module, or one only installed per scenario). Dagger would reject it.
+   */
+  private boolean setsModuleNotOnRoot(ProcessingModel model, ExecutableElement method) {
+    if (method.getParameters().size() != 1) return false;
+    // Resolve against the user's builder, so a setter inherited from a generic super-builder is
+    // matched by its concrete parameter type.
+    Element parameterType =
+        processingEnv
+            .getTypeUtils()
+            .asElement(builderMemberType(model, method).getParameterTypes().getFirst());
+    return parameterType != null && model.modulesNotOnRoot().contains(parameterType);
+  }
+
+  /** Returns the abstract methods of a builder interface, including inherited ones. */
+  private List<ExecutableElement> builderMethods(TypeElement componentBuilder) {
+    List<ExecutableElement> methods = new ArrayList<>();
+    for (Element member : processingEnv.getElementUtils().getAllMembers(componentBuilder)) {
+      if (member.getKind() == ElementKind.METHOD
+          && member.getModifiers().contains(Modifier.ABSTRACT)) {
+        methods.add((ExecutableElement) member);
+      }
+    }
+    return methods;
+  }
+
+  /**
+   * Generates a wrapper builder that does not extend the user's builder: it copies every method of
+   * the user's builder except setters for modules the wrapper never installs on the root (split
+   * modules are created by the generated module-instance providers instead). Setters return this
+   * builder and the terminal method returns the wrapper component.
+   */
+  private TypeSpec standaloneBuilder(
+      ProcessingModel model, ClassName wrapperName, List<ExecutableElement> builderMethods) {
+    ClassName builderName = wrapperName.nestedClass("Builder");
+    TypeSpec.Builder standalone =
+        TypeSpec.interfaceBuilder("Builder")
+            .addAnnotation(
+                AnnotationSpec.builder(ClassName.get("dagger", "Component", "Builder")).build())
+            .addModifiers(Modifier.PUBLIC, Modifier.STATIC);
+    for (ExecutableElement method : builderMethods) {
+      if (setsModuleNotOnRoot(model, method)) continue;
+      MethodSpec.Builder copy =
+          MethodSpec.methodBuilder(method.getSimpleName().toString())
+              .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+              .returns(isTerminal(model, method) ? wrapperName : builderName);
+      SplitModuleGenerator.copyAnnotations(method).forEach(copy::addAnnotation);
+      SplitModuleGenerator.addParameters(copy, method, builderMemberType(model, method));
+      standalone.addMethod(copy.build());
+    }
+    return standalone.build();
   }
 
   /**

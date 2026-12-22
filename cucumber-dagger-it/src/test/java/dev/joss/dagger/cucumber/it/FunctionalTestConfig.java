@@ -20,6 +20,20 @@ import jakarta.inject.Singleton;
       InheritedScopedModule.class,
       GenericScopedModule.class,
       GenericListScopedModule.class,
-      InterfaceBindsModule.class
+      InterfaceBindsModule.class,
+      MixedScopeModule.class
     })
-public interface FunctionalTestConfig {}
+public interface FunctionalTestConfig {
+
+  /**
+   * Declares a setter for {@link MixedScopeModule}, which Dagger requires because the module has a
+   * constructor argument. cucumber-dagger splits that module and creates it itself, so the
+   * generated wrapper's builder must leave this setter out.
+   */
+  @Component.Builder
+  interface Builder {
+    Builder mixedScopeModule(MixedScopeModule module);
+
+    FunctionalTestConfig build();
+  }
+}

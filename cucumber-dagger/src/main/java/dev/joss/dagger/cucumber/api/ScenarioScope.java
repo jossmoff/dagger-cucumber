@@ -16,8 +16,14 @@ import java.lang.annotation.Target;
  * {@code @Module} that is listed in the root {@code @Component}, directly or through another listed
  * module's {@code includes}. The annotation processor installs that module tree in the generated
  * scoped subcomponent and exposes the return type of each unqualified binding as a provision
- * method. Such a module tree must not also declare {@code @Singleton} (or other
- * non-{@code @Reusable} scoped) bindings.
+ * method.
+ *
+ * <p>A module may mix {@code @ScenarioScope} with {@code @Singleton}, unscoped and
+ * {@code @Reusable} bindings. The processor then splits it: its {@code @ScenarioScope} bindings are
+ * installed in the scoped subcomponent and the rest on the root component, through generated
+ * delegate modules. A module with instance {@code @Provides} methods is created by the processor,
+ * as Dagger would: once for the root component and once per scenario, with its constructor
+ * parameters injected.
  *
  * <p>Qualified bindings ({@code @Named} or any custom {@code jakarta.inject} or {@code
  * javax.inject} {@code @Qualifier}) are also supported. They get no provision method, so they

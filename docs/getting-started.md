@@ -236,7 +236,7 @@ public abstract class AppModule {
 
 ## 4. Add scenario-scoped bindings
 
-Bindings created fresh for each scenario go in a separate module, with `@ScenarioScope` applied to the `@Provides` methods in that module.
+Bindings created fresh for each scenario are marked with `@ScenarioScope` on their `@Provides` (or `@Binds`) methods. This example uses a dedicated module, but they can also sit next to `@Singleton` bindings in the same module; see [Mixing scopes in one module](scenario-scope.md#mixing-scopes-in-one-module).
 
 ```java
 package com.example.tests;

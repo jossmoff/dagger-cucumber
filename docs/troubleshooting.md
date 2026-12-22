@@ -8,7 +8,13 @@
 | `GeneratedComponentResolver not found` | Processor not configured or `@CucumberDaggerConfiguration` missing |
 | `Only one @CucumberDaggerConfiguration is allowed` | Two interfaces annotated |
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
-| `@Singleton binding ...() cannot be installed in the per-scenario component` | `@Singleton` and `@ScenarioScope` bindings in the same module tree |
+| `Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario` | A `@Singleton` binding depends on a `@ScenarioScope` one |
+| `Module X mixes @ScenarioScope with other scopes and has instance @Provides methods` | A split module without a constructor the processor can call |
+| `cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist` | A module includes, or a binding (or an `@Inject` class it depends on) uses, a class that never appears, not even from another annotation processor |
+| `@Component.Builder is missing setters for required modules or components: [X]` | A mixed module with constructor arguments has no setter on your own builder |
+| `... are re-declared in its package, but Y is not accessible there` | A split module inherits a package-private include or subcomponent from another package |
+| `Module X is included by a module that mixes @ScenarioScope with other scopes ... but a scenario module also installs it` | One module needs splitting but a scenario module also includes it |
+| `Modules X and Y are both split ... would generate the same delegate module names` | Nested `Outer.Inner` and top-level `Outer_Inner` modules are both split |
 | `has neither a static create() nor a static builder() method` | `dagger-compiler` not configured so Dagger did not generate a component implementation |
 | `Multiple CucumberDaggerComponent factories found` | Two subprojects merged onto one classpath |
 
@@ -80,31 +86,72 @@ public interface IntegrationTestConfig {}
 
 ---
 
-## "@Singleton binding ...() cannot be installed in the per-scenario component"
+## "Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario"
 
 ```
-error: @Singleton binding providePriceList() cannot be installed in the per-scenario component. Module com.example.ShopModule declares @ScenarioScope bindings, so it is installed there. Move the @Singleton binding to a separate module.
+error: Binding ShopModule.priceList() is installed on the root component but depends on com.example.Basket, which is only bound per scenario (by ShopModule.basket()). Make it @ScenarioScope, or remove the dependency.
 ```
 
-**Cause.** A module with any `@ScenarioScope` binding is installed in the per-scenario subcomponent, together with every module it includes. A `@Singleton` (or other custom-scoped) binding in that tree would end up in the subcomponent too, where Dagger rejects it.
+**Cause.** A binding that lives for the whole test run, such as a `@Singleton`, depends on a `@ScenarioScope` binding. It would outlive the scenario its dependency belongs to. This is reported for modules that mix scopes; elsewhere Dagger reports it as a missing binding.
 
-**Fix.** Keep scenario-scoped and root-scoped bindings in separate modules, and list both on the root `@Component`:
-
-```java
-@Module
-public final class ShopModule {
-    @Provides @Singleton static PriceList providePriceList() { ... }
-}
-
-@Module
-public final class ScenarioModule {
-    @Provides @ScenarioScope static Basket provideBasket(PriceList priceList) { ... }
-}
-```
-
-`@Reusable` and unscoped bindings are allowed in a scenario-scoped module.
+**Fix.** Make the dependent binding `@ScenarioScope` too (or leave it unscoped, so it moves to the per-scenario side automatically), or inject a root-scoped value instead.
 
 ---
+
+## "Module X mixes @ScenarioScope with other scopes and has instance @Provides methods"
+
+```
+error: Module com.example.ShopModule mixes @ScenarioScope with other scopes and has instance @Provides methods, so cucumber-dagger creates it itself: once for the root component, and once per scenario for its per-scenario bindings. It must be a non-abstract class with exactly one non-private constructor, or a non-private no-argument constructor; constructor parameters are injected.
+```
+
+The same error reads `Module X is split because it is included by a module that mixes scopes, and its module tree has bindings that need the scenario, and has instance @Provides methods ...` for an unscoped module that is split because a mixed module includes it and a binding in its module tree needs a per-scenario binding.
+
+**Cause.** The processor creates a split module itself, so it needs a constructor it can choose unambiguously.
+
+**Fix.** Keep a single non-private constructor, add a non-private no-argument one, or make the `@Provides` methods `static`.
+
+---
+
+## "cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist"
+
+**Cause.** Modules are laid out by everything they include and every type their bindings use, including `@Inject` classes and subcomponents those bindings depend on, so the processor waits for types that other annotation processors generate. This one still did not exist when compilation finished. javac usually reports the missing class as well.
+
+**Fix.** Check the class name and that it is on the classpath, or that the annotation processor that generates it is configured.
+
+---
+
+## "@Component.Builder is missing setters for required modules or components: [X]"
+
+**Cause.** Dagger compiles your own `@Component` too, with the mixed module installed whole. A module without a no-argument constructor needs a builder setter there, even though cucumber-dagger creates the module itself.
+
+**Fix.** Add a setter for the module to your `@Component.Builder`, for example `Builder shopModule(ShopModule module);`. The generated builder leaves it out and the runtime never calls it.
+
+---
+
+## "... are re-declared in its package, but Y is not accessible there"
+
+**Cause.** A split module inherits `includes` or `subcomponents` from a `@Module` superclass in another package, and one of them is package-private there. The generated modules live in the split module's package and cannot reference it.
+
+**Fix.** Make that module or subcomponent `public`, or declare it on a module that is not split.
+
+---
+
+## "Module X is included by a module that mixes @ScenarioScope with other scopes ... but a scenario module also installs it"
+
+**Cause.** An unscoped module included by a mixed module has a binding that needs a per-scenario binding, so it would have to be split. A scenario module also includes it, though, so it is already installed in the per-scenario component, and splitting it would bind its keys twice.
+
+**Fix.** Include it from only one of them: usually just the scenario module.
+
+---
+
+## "Modules X and Y are both split ... would generate the same delegate module names"
+
+**Cause.** Generated module names flatten nesting, so a nested `Outer.Inner` and a top-level `Outer_Inner` in the same package map to the same `Outer_Inner_CucumberRootBindings`.
+
+**Fix.** Rename one of the modules.
+
+---
+
 
 ## "has neither a static create() nor a static builder() method"
 
