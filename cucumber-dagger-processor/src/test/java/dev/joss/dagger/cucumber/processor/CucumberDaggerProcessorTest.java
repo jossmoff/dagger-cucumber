@@ -437,6 +437,81 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
+  void mixedScopeModuleIsSplitIntoGeneratedRootAndScenarioModules() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Outer.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.SomeService", "package test;", "public class SomeService {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Outer",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Named;",
+                "import jakarta.inject.Singleton;",
+                "public class Outer {",
+                "  @Module",
+                "  public static class Mixed {",
+                "    private final String prefix;",
+                "    Mixed(@Named(\"prefix\") String prefix) { this.prefix = prefix; }",
+                "    @Provides @Singleton @Named(\"name\") String provideName() { return prefix; }",
+                "    @Provides @ScenarioScope",
+                "    static SomeService provideService(@Named(\"name\") String name) {",
+                "      return new SomeService();",
+                "    }",
+                "  }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("test.Outer_Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("return moduleInstance.get().provideName()");
+    assertThat(compilation)
+        .generatedSourceFile("test.Outer_Mixed_CucumberRootBindings")
+        .contentsAsUtf8String()
+        .contains("return new Outer_Mixed_CucumberModuleInstance(new Outer.Mixed(prefix))");
+    assertThat(compilation)
+        .generatedSourceFile("test.Outer_Mixed_CucumberScenarioBindings")
+        .contentsAsUtf8String()
+        .contains("@Named(\"name\") String name");
+    assertThat(compilation)
+        .generatedSourceFile("test.Outer_Mixed_CucumberScenarioBindings")
+        .contentsAsUtf8String()
+        .contains("return Outer.Mixed.provideService(name)");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedModule")
+        .contentsAsUtf8String()
+        .contains("Outer_Mixed_CucumberScenarioBindings.class");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedComponent")
+        .contentsAsUtf8String()
+        .contains("testSomeService()");
+    // The root component declares no scope, but the shared module instance needs one.
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .contains("@Singleton");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .contains("Outer_Mixed_CucumberRootBindings.class");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .doesNotContain("Outer.Mixed.class");
+  }
+
+  @Test
   void stepDefsWithSameSimpleNameInDifferentPackagesGetUniqueProvisionMethods() {
     Compilation compilation =
         compile(

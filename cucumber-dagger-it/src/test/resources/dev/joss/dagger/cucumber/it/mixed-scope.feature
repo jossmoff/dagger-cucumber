@@ -1,0 +1,31 @@
+Feature: Modules that mix @ScenarioScope with other scopes
+
+  # MixedScopeModule declares @Singleton, unscoped and @ScenarioScope bindings in one module.
+  # cucumber-dagger splits it between the root and per-scenario components automatically.
+
+  Scenario: Root-side bindings of a mixed module are shared across scenarios
+    Then the mixed module was constructed once with the root app config
+    And the mixed registry is the same in every scenario
+
+  Scenario: Scenario-side bindings of a mixed module are shared within a scenario
+    When I add an item to the mixed basket
+    Then the mixed basket has 1 item
+    And the mixed alias basket has 1 item
+    And the mixed receipt shows 1 item
+    And the secondary mixed basket has 0 items
+
+  Scenario: Scenario-side bindings of a mixed module are fresh for each scenario
+    Then the mixed basket has 0 items
+    And the mixed alias basket has 0 items
+    And the mixed registry is the same in every scenario
+
+  Scenario: Multibinding contributions from both sides are merged per scenario
+    Then the mixed tags are "root" and "scenario"
+
+  Scenario: Modules included by a mixed module keep their own placement
+    When I increment the scenario-only counter
+    Then the scenario-only counter is 1
+    And the nested mixed bindings resolve
+
+  Scenario: Modules included by a mixed module are fresh for each scenario
+    Then the scenario-only counter is 0

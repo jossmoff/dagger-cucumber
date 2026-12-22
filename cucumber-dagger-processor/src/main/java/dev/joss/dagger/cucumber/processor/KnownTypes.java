@@ -35,6 +35,21 @@ final class KnownTypes {
   /** {@code dagger.Binds} */
   final TypeElement daggerBinds;
 
+  /** {@code dagger.BindsOptionalOf} */
+  final TypeElement daggerBindsOptionalOf;
+
+  /** {@code dagger.multibindings.Multibinds} */
+  final TypeElement daggerMultibinds;
+
+  /** {@code dagger.multibindings.IntoSet} */
+  final TypeElement daggerIntoSet;
+
+  /** {@code dagger.multibindings.IntoMap} */
+  final TypeElement daggerIntoMap;
+
+  /** {@code dagger.multibindings.ElementsIntoSet} */
+  final TypeElement daggerElementsIntoSet;
+
   /** {@code dagger.Reusable} - a scope that Dagger allows in any component */
   final TypeElement daggerReusable;
 
@@ -67,6 +82,11 @@ final class KnownTypes {
     daggerModule = elements.getTypeElement("dagger.Module");
     daggerProvides = elements.getTypeElement("dagger.Provides");
     daggerBinds = elements.getTypeElement("dagger.Binds");
+    daggerBindsOptionalOf = elements.getTypeElement("dagger.BindsOptionalOf");
+    daggerMultibinds = elements.getTypeElement("dagger.multibindings.Multibinds");
+    daggerIntoSet = elements.getTypeElement("dagger.multibindings.IntoSet");
+    daggerIntoMap = elements.getTypeElement("dagger.multibindings.IntoMap");
+    daggerElementsIntoSet = elements.getTypeElement("dagger.multibindings.ElementsIntoSet");
     daggerReusable = elements.getTypeElement("dagger.Reusable");
     jakartaInject = elements.getTypeElement("jakarta.inject.Inject");
     jakartaScope = elements.getTypeElement("jakarta.inject.Scope");

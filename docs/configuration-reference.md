@@ -41,7 +41,7 @@ static Basket provideBasket(PriceList priceList) {
 |---|---|
 | Method-level only | Class-level `@ScenarioScope` has no effect |
 | Qualifiers | `@ScenarioScope` + `@Named` or any `jakarta`/`javax` `@Qualifier` is supported; inject the qualified type into step-definition constructors |
-| One scope per module tree | A module tree with `@ScenarioScope` bindings cannot also declare `@Singleton` bindings; keep them in separate modules |
+| Mixing scopes | A module may mix `@ScenarioScope` with `@Singleton`, unscoped and `@Reusable` bindings; the processor splits it between the root and per-scenario components. See [Mixing scopes in one module](scenario-scope.md#mixing-scopes-in-one-module) |
 | Lifecycle | New instance per scenario; same instance at all injection sites within a scenario |
 
 ## @Component.Builder and @BindsInstance

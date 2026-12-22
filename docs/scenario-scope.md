@@ -9,7 +9,7 @@
 
 ## Declaring a scoped binding
 
-Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)` (including `includes` and binding methods inherited from a `@Module` superclass). The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically.
+Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)` (including `includes` and binding methods inherited from a `@Module` superclass). The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically. A module can also mix `@ScenarioScope` with `@Singleton` bindings; see [Mixing scopes in one module](#mixing-scopes-in-one-module).
 
 ```java
 @Module
@@ -88,10 +88,44 @@ public final class BasketSteps {
 
 Each qualified binding is a separate per-scenario instance, shared by every injection site in that scenario. Qualified bindings are wired by Dagger into step-definition constructors and other bindings. Cucumber never looks them up by class, so they get no provision method on the generated scoped component.
 
+## Mixing scopes in one module
+
+Group bindings by feature, not by lifetime: one module can declare `@Singleton`, unscoped, `@Reusable` and `@ScenarioScope` bindings, qualified or not.
+
+```java
+@Module
+public final class ShopModule {
+    private final StoreConfig config;
+
+    ShopModule(StoreConfig config) { this.config = config; }
+
+    @Provides @Singleton PriceList priceList() { return new PriceList(config); }
+
+    @Provides @ScenarioScope @Named("primary")
+    static Basket primary(PriceList priceList) { return new Basket(priceList); }
+
+    @Provides @ScenarioScope @Named("secondary")
+    static Basket secondary(PriceList priceList) { return new Basket(priceList); }
+}
+```
+
+Dagger installs a module whole into one component, so the processor splits a mixed module for you. It never installs `ShopModule` itself. Instead, it generates, in the module's package:
+
+- `ShopModule_CucumberRootBindings`, installed on the root component, with the module's non-`@ScenarioScope` bindings.
+- `ShopModule_CucumberScenarioBindings`, installed in the per-scenario subcomponent, with its `@ScenarioScope` bindings.
+
+Each generated method copies the original's annotations and calls it, or redeclares it for `@Binds`, `@BindsOptionalOf` and `@Multibinds`. Modules that a mixed module includes keep their own placement: a module with no `@ScenarioScope` bindings stays on the root, a module with only `@ScenarioScope` (and unscoped) bindings goes to the subcomponent, and a mixed one is split in turn.
+
+**Instance methods and constructor arguments.** If a mixed module has instance (non-static) `@Provides` methods, the processor creates the module once per test run and shares it between both halves. Its constructor parameters are injected from the root component, just like an `@Inject` constructor's, so they can come from `@BindsInstance` values, `@Singleton` bindings or other modules. The module needs exactly one non-private constructor. If your root component declares no scope, the generated wrapper gets `@Singleton` so that the instance is shared.
+
+**Unscoped bindings.** An unscoped or `@Reusable` binding in a mixed module goes to the root side, so that `@Singleton` bindings can use it, unless it depends (directly or through `Provider`, `Lazy` or `Optional`) on a binding that only exists per scenario. Then it moves to the per-scenario side. A `@Singleton` binding that depends on a per-scenario binding is reported as a compile error.
+
 ## Constraints
 
 | Constraint | Detail |
 |---|---|
 | Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` or `@Binds` methods |
-| One scope per module tree | A listed module whose tree (the module plus everything it includes) declares any `@ScenarioScope` binding is installed in the per-scenario component as a whole. That tree cannot also declare `@Singleton` (or other non-`@Reusable` scoped) bindings; keep those in a separate module. Unscoped and `@Reusable` bindings are fine, including in a module that the root side also includes. |
+| No root-to-scenario dependencies | A `@Singleton` (or other root-scoped) binding cannot depend on a `@ScenarioScope` binding, because it outlives every scenario |
+| Mixed modules with instance methods | Need exactly one non-private constructor; its parameters are injected from the root component |
+| Inherited methods in mixed modules | A binding method a mixed module inherits from a superclass in another package must be `public`, so the generated code can call it |
 | One suite per JVM | Running multiple independent Cucumber test runs concurrently in the same JVM is not supported (`ObjectFactoryHolder` is a JVM-wide singleton) |

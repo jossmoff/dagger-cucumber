@@ -11,7 +11,10 @@ import com.palantir.javapoet.TypeSpec;
 import com.palantir.javapoet.WildcardTypeName;
 import java.io.IOException;
 import java.io.Writer;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.ProcessingEnvironment;
@@ -52,6 +55,7 @@ final class CucumberDaggerGenerator {
    * {@code @CucumberDaggerConfiguration} element is found.
    */
   void generate(ProcessingModel model) {
+    generateSplitModules(model);
     generateGeneratedScopedModule(model);
     generateGeneratedScopedComponent(model);
     generateCucumberDaggerModule(model);
@@ -61,18 +65,55 @@ final class CucumberDaggerGenerator {
   }
 
   /**
+   * Generates the root-side and scenario-side delegate modules (and shared instance holders) for
+   * every user module that mixes {@code @ScenarioScope} with other scopes.
+   */
+  private void generateSplitModules(ProcessingModel model) {
+    if (model.splitModules().isEmpty()) return;
+    SplitModuleGenerator generator = new SplitModuleGenerator(processingEnv);
+    AnnotationSpec instanceScope = rootScope(model);
+    for (SplitModule split : model.splitModules()) {
+      String packageName =
+          processingEnv
+              .getElementUtils()
+              .getPackageOf(split.module())
+              .getQualifiedName()
+              .toString();
+      for (TypeSpec type : generator.generate(split, instanceScope)) {
+        writeJavaFile(packageName, type, split.module());
+      }
+    }
+  }
+
+  /**
+   * Returns the scope of the generated root wrapper component: the root component's own scope, or
+   * {@code jakarta.inject.Singleton} when it has none.
+   */
+  private static AnnotationSpec rootScope(ProcessingModel model) {
+    return model.scopeAnnotations().isEmpty()
+        ? AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build()
+        : AnnotationSpec.get(model.scopeAnnotations().getFirst());
+  }
+
+  /**
    * Generates {@code GeneratedScopedModule} - a Dagger {@code @Module} used by {@code
-   * GeneratedScopedComponent}. If the user has provided scoped modules (containing
-   * {@code @Provides @ScenarioScope} methods), they are listed in the {@code includes} attribute.
+   * GeneratedScopedComponent}. It includes the user's scenario-scoped modules and the generated
+   * scenario-side modules of split modules.
    */
   private void generateGeneratedScopedModule(ProcessingModel model) {
     AnnotationSpec.Builder moduleAnnotation =
         AnnotationSpec.builder(ClassName.get("dagger", "Module"));
-    if (!model.userScopedModules().isEmpty()) {
+    List<ClassName> scenarioModules = new ArrayList<>();
+    model.userScopedModules().forEach(m -> scenarioModules.add(ClassName.get(m)));
+    for (SplitModule split : model.splitModules()) {
+      ClassName scenarioBindings = SplitModuleGenerator.scenarioBindingsName(split);
+      if (scenarioBindings != null) scenarioModules.add(scenarioBindings);
+    }
+    if (!scenarioModules.isEmpty()) {
       CodeBlock.Builder includes = CodeBlock.builder().add("{");
-      for (int i = 0; i < model.userScopedModules().size(); i++) {
+      for (int i = 0; i < scenarioModules.size(); i++) {
         if (i > 0) includes.add(", ");
-        includes.add("$T.class", ClassName.get(model.userScopedModules().get(i)));
+        includes.add("$T.class", scenarioModules.get(i));
       }
       includes.add("}");
       moduleAnnotation.addMember("includes", includes.build());
@@ -298,26 +339,40 @@ final class CucumberDaggerGenerator {
     ClassName cucumberDaggerComponentName = ClassName.get(API_PKG, "CucumberDaggerComponent");
     ClassName cucumberDaggerModuleName = ClassName.get(model.rootPackage(), "CucumberDaggerModule");
 
-    // Scoped modules are included by GeneratedScopedModule (subcomponent) - exclude them here to
-    // avoid Dagger's "module repeated in subcomponent" error.
-    Set<String> scopedModuleNames = new HashSet<>();
+    // Scenario-scoped modules are included by GeneratedScopedModule (subcomponent), and split
+    // modules are replaced by their generated halves - exclude both here. A scoped module repeated
+    // in the subcomponent would be rejected by Dagger.
+    Set<String> excludedModuleNames = new HashSet<>();
     for (TypeElement m : model.userScopedModules()) {
-      scopedModuleNames.add(m.getQualifiedName().toString());
+      excludedModuleNames.add(m.getQualifiedName().toString());
+    }
+    for (SplitModule split : model.splitModules()) {
+      excludedModuleNames.add(split.module().getQualifiedName().toString());
     }
 
-    CodeBlock.Builder modulesBlock = CodeBlock.builder().add("{");
-    boolean first = true;
+    Set<TypeName> rootModules = new LinkedHashSet<>();
     for (TypeMirror moduleMirror : model.userModules()) {
       TypeElement moduleElement =
           (TypeElement) processingEnv.getTypeUtils().asElement(moduleMirror);
       if (moduleElement != null
-          && scopedModuleNames.contains(moduleElement.getQualifiedName().toString())) continue;
+          && excludedModuleNames.contains(moduleElement.getQualifiedName().toString())) continue;
+      rootModules.add(TypeName.get(moduleMirror));
+    }
+    model.additionalRootModules().forEach(m -> rootModules.add(ClassName.get(m)));
+    for (SplitModule split : model.splitModules()) {
+      ClassName rootBindings = SplitModuleGenerator.rootBindingsName(split);
+      if (rootBindings != null) rootModules.add(rootBindings);
+    }
+    rootModules.add(cucumberDaggerModuleName);
+
+    CodeBlock.Builder modulesBlock = CodeBlock.builder().add("{");
+    boolean first = true;
+    for (TypeName module : rootModules) {
       if (!first) modulesBlock.add(", ");
       first = false;
-      modulesBlock.add("$T.class", TypeName.get(moduleMirror));
+      modulesBlock.add("$T.class", module);
     }
-    if (!first) modulesBlock.add(", ");
-    modulesBlock.add("$T.class}", cucumberDaggerModuleName);
+    modulesBlock.add("}");
 
     AnnotationSpec componentAnnotation =
         AnnotationSpec.builder(ClassName.get("dagger", "Component"))
@@ -335,6 +390,11 @@ final class CucumberDaggerGenerator {
 
     for (AnnotationMirror scope : model.scopeAnnotations()) {
       builder.addAnnotation(AnnotationSpec.get(scope));
+    }
+    // The shared instance of a split module is scoped to the root component, so the wrapper needs a
+    // scope even when the user's root component declares none.
+    if (model.scopeAnnotations().isEmpty() && model.needsModuleInstance()) {
+      builder.addAnnotation(rootScope(model));
     }
 
     // If the user declared @Component.Builder, generate a matching builder on the wrapper that

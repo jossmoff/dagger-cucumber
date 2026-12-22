@@ -31,6 +31,14 @@ The processor emits six artefacts for each `@CucumberDaggerConfiguration` interf
 | `GeneratedComponentResolver` | Implements `ComponentResolver` — type-dispatching without reflection |
 | `META-INF/services/…CucumberDaggerComponent` | Service-loader entry pointing to `DaggerGeneratedCucumber{Name}` |
 
+For each user module that mixes `@ScenarioScope` with other scopes, it also emits, in that module's package:
+
+| File | What it is |
+|---|---|
+| `{Module}_CucumberRootBindings` | `@Module` installed on `GeneratedCucumber{Name}`, delegating to the module's non-`@ScenarioScope` bindings |
+| `{Module}_CucumberScenarioBindings` | `@Module` included by `GeneratedScopedModule`, delegating to the module's `@ScenarioScope` bindings (and unscoped bindings that depend on them) |
+| `{Module}_CucumberModuleInstance` | Holder for the single module instance shared by both halves, when the module has instance `@Provides` methods |
+
 ## Component hierarchy
 
 ```mermaid

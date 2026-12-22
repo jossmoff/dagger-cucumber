@@ -8,7 +8,8 @@
 | `GeneratedComponentResolver not found` | Processor not configured or `@CucumberDaggerConfiguration` missing |
 | `Only one @CucumberDaggerConfiguration is allowed` | Two interfaces annotated |
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
-| `@Singleton binding ...() cannot be installed in the per-scenario component` | `@Singleton` and `@ScenarioScope` bindings in the same module tree |
+| `Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario` | A `@Singleton` binding depends on a `@ScenarioScope` one |
+| `Module X mixes @ScenarioScope with other scopes and has instance @Provides methods` | A mixed module without exactly one non-private constructor |
 | `has neither a static create() nor a static builder() method` | `dagger-compiler` not configured so Dagger did not generate a component implementation |
 | `Multiple CucumberDaggerComponent factories found` | Two subprojects merged onto one classpath |
 
@@ -80,29 +81,27 @@ public interface IntegrationTestConfig {}
 
 ---
 
-## "@Singleton binding ...() cannot be installed in the per-scenario component"
+## "Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario"
 
 ```
-error: @Singleton binding providePriceList() cannot be installed in the per-scenario component. Module com.example.ShopModule declares @ScenarioScope bindings, so it is installed there. Move the @Singleton binding to a separate module.
+error: Binding ShopModule.priceList() is installed on the root component but depends on com.example.Basket, which is only bound per scenario (by ShopModule.basket()). Make it @ScenarioScope, or remove the dependency.
 ```
 
-**Cause.** A module with any `@ScenarioScope` binding is installed in the per-scenario subcomponent, together with every module it includes. A `@Singleton` (or other custom-scoped) binding in that tree would end up in the subcomponent too, where Dagger rejects it.
+**Cause.** A binding that lives for the whole test run, such as a `@Singleton`, depends on a `@ScenarioScope` binding. It would outlive the scenario its dependency belongs to. This is reported for modules that mix scopes; elsewhere Dagger reports it as a missing binding.
 
-**Fix.** Keep scenario-scoped and root-scoped bindings in separate modules, and list both on the root `@Component`:
+**Fix.** Make the dependent binding `@ScenarioScope` too (or leave it unscoped, so it moves to the per-scenario side automatically), or inject a root-scoped value instead.
 
-```java
-@Module
-public final class ShopModule {
-    @Provides @Singleton static PriceList providePriceList() { ... }
-}
+---
 
-@Module
-public final class ScenarioModule {
-    @Provides @ScenarioScope static Basket provideBasket(PriceList priceList) { ... }
-}
+## "Module X mixes @ScenarioScope with other scopes and has instance @Provides methods"
+
+```
+error: Module com.example.ShopModule mixes @ScenarioScope with other scopes and has instance @Provides methods, so cucumber-dagger creates it once and shares it between the root and per-scenario components. It must be a non-abstract class with exactly one non-private constructor, whose parameters are injected from the root component.
 ```
 
-`@Reusable` and unscoped bindings are allowed in a scenario-scoped module.
+**Cause.** The processor creates a mixed module itself, so it needs exactly one constructor to call.
+
+**Fix.** Keep a single non-private constructor, or make the `@Provides` methods `static`.
 
 ---
 

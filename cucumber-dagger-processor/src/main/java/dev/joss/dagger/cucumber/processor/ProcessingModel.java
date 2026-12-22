@@ -15,7 +15,8 @@ import javax.lang.model.type.TypeMirror;
  *
  * @param rootComponent The {@code @CucumberDaggerConfiguration}-annotated root component interface.
  * @param rootPackage Package of {@link #rootComponent()}; used as the generated-file package.
- * @param userScopedModules User modules that contain {@code @Provides @ScenarioScope} methods.
+ * @param userScopedModules User modules installed, unchanged, in the scoped subcomponent: module
+ *     trees that declare {@code @ScenarioScope} bindings and no other scoped bindings.
  * @param scopedProvisionMethods Style-B scoped provision methods: return {@link TypeName} → method
  *     name. Backed by a {@link LinkedHashMap} to preserve insertion order for deterministic output.
  * @param stepDefMethods Step-definition provision methods: return {@link TypeName} → method name.
@@ -33,6 +34,13 @@ import javax.lang.model.type.TypeMirror;
  *     that Dagger generates {@code builder()} on the {@code DaggerXxx} class. At runtime, {@link
  *     dev.joss.dagger.cucumber.internal.DaggerBackend} falls back to {@code builder().build()} when
  *     {@code create()} is absent.
+ * @param additionalRootModules User modules installed, unchanged, on the root wrapper component
+ *     because they are included by a {@linkplain SplitModule split module} and declare no
+ *     {@code @ScenarioScope} bindings anywhere in their tree. Listed modules that stay on the root
+ *     are already covered by {@link #userModules()}.
+ * @param splitModules User modules that mix {@code @ScenarioScope} with other scoped bindings. Each
+ *     is never installed itself; generated delegate modules install its bindings on the root and
+ *     scenario sides instead.
  */
 record ProcessingModel(
     TypeElement rootComponent,
@@ -43,4 +51,12 @@ record ProcessingModel(
     List<TypeMirror> userModules,
     List<AnnotationMirror> scopeAnnotations,
     Map<TypeName, String> rootProvisionMethods,
-    TypeElement componentBuilder) {}
+    TypeElement componentBuilder,
+    List<TypeElement> additionalRootModules,
+    List<SplitModule> splitModules) {
+
+  /** Returns {@code true} if a generated split module needs a shared module instance. */
+  boolean needsModuleInstance() {
+    return splitModules.stream().anyMatch(SplitModule::needsInstance);
+  }
+}

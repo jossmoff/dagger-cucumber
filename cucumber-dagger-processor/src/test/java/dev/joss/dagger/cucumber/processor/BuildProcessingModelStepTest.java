@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
 import javax.tools.JavaFileObject;
 import org.junit.jupiter.api.Test;
@@ -268,57 +269,6 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
-  void singletonBindingInScenarioScopedModuleHaltsAndEmitsError() {
-    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
-
-    Compilation compilation =
-        compileWithScopedModule(
-            captured,
-            "import jakarta.inject.Singleton;",
-            "  @Provides @ScenarioScope",
-            "  public static SomeService provide() { return new SomeService(); }",
-            "  @Provides @Singleton",
-            "  public static String provideName() { return \"name\"; }");
-
-    assertThat(compilation)
-        .hadErrorContaining(
-            "@Singleton binding provideName() cannot be installed in the per-scenario component."
-                + " Module test.SomeModule declares @ScenarioScope bindings");
-    assertThat(captured.get().isFailed()).isTrue();
-  }
-
-  @Test
-  void singletonBindingInModuleIncludedByScenarioScopedModuleHaltsAndEmitsError() {
-    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
-
-    Compilation compilation =
-        compileModel(
-            captured,
-            "test.OuterModule.class",
-            source("test.SomeService", "package test;", "public class SomeService {}"),
-            module(
-                "OuterModule",
-                "@Module(includes = InnerModule.class)",
-                "public class OuterModule {",
-                "  @Provides @ScenarioScope",
-                "  static SomeService provide() { return new SomeService(); }",
-                "}"),
-            module(
-                "InnerModule",
-                "import javax.inject.Singleton;",
-                "@Module",
-                "public class InnerModule {",
-                "  @Provides @Singleton static String provideName() { return \"name\"; }",
-                "}"));
-
-    assertThat(compilation)
-        .hadErrorContaining(
-            "Module test.InnerModule is included by test.OuterModule, which declares"
-                + " @ScenarioScope bindings");
-    assertThat(captured.get().isFailed()).isTrue();
-  }
-
-  @Test
   void reusableAndUnscopedBindingsAreAllowedInScenarioScopedModule() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 
@@ -370,41 +320,6 @@ class BuildProcessingModelStepTest {
     assertThat(captured.get().value().userScopedModules())
         .extracting(m -> m.getSimpleName().toString())
         .containsExactly("ScopedModule");
-  }
-
-  @Test
-  void singletonModuleSharedByRootAndScenarioScopedTreesHaltsAndEmitsError() {
-    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
-
-    Compilation compilation =
-        compileModel(
-            captured,
-            "test.ScopedModule.class, test.RootModule.class",
-            source("test.SomeService", "package test;", "public class SomeService {}"),
-            module(
-                "ScopedModule",
-                "@Module(includes = SharedModule.class)",
-                "public class ScopedModule {",
-                "  @Provides @ScenarioScope",
-                "  static SomeService provide() { return new SomeService(); }",
-                "}"),
-            module(
-                "RootModule",
-                "@Module(includes = SharedModule.class)",
-                "public class RootModule {}"),
-            module(
-                "SharedModule",
-                "import jakarta.inject.Singleton;",
-                "@Module",
-                "public class SharedModule {",
-                "  @Provides @Singleton static String provideName() { return \"name\"; }",
-                "}"));
-
-    assertThat(compilation)
-        .hadErrorContaining(
-            "Module test.SharedModule is included by test.ScopedModule, which declares"
-                + " @ScenarioScope bindings");
-    assertThat(captured.get().isFailed()).isTrue();
   }
 
   @Test
@@ -562,6 +477,259 @@ class BuildProcessingModelStepTest {
     assertThat(captured.get().isFailed()).isFalse();
     assertThat(captured.get().value().scopedProvisionMethods().values())
         .containsExactly("testSomeService");
+  }
+
+  @Test
+  void moduleMixingSingletonAndScenarioScopeIsSplit() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton;",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton",
+            "  public static String provideName() { return \"name\"; }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules()).isEmpty();
+    SplitModule split = split(model, "SomeModule");
+    assertThat(names(split.rootMethods())).containsExactly("provideName");
+    assertThat(names(split.scenarioMethods())).containsExactly("provide");
+    assertThat(split.needsInstance()).isFalse();
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  @Test
+  void singletonInIncludedModuleSplitsTheIncludingModuleAndKeepsTheIncludedOneOnRoot() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.OuterModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "OuterModule",
+                "@Module(includes = InnerModule.class)",
+                "public class OuterModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "InnerModule",
+                "import javax.inject.Singleton;",
+                "@Module",
+                "public class InnerModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    SplitModule split = split(model, "OuterModule");
+    assertThat(split.rootMethods()).isEmpty();
+    assertThat(names(split.scenarioMethods())).containsExactly("provide");
+    assertThat(model.additionalRootModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("InnerModule");
+  }
+
+  @Test
+  void singletonModuleSharedByRootAndSplitModuleIsInstalledOnceOnRoot() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ScopedModule.class, test.RootModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "ScopedModule",
+                "@Module(includes = SharedModule.class)",
+                "public class ScopedModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "RootModule",
+                "@Module(includes = SharedModule.class)",
+                "public class RootModule {}"),
+            module(
+                "SharedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SharedModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.splitModules())
+        .extracting(m -> m.module().getSimpleName().toString())
+        .containsExactly("ScopedModule");
+    assertThat(model.additionalRootModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SharedModule");
+    assertThat(model.userScopedModules()).isEmpty();
+  }
+
+  @Test
+  void nestedMixedModulesAreSplitIndividually() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.OuterModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "OuterModule",
+                "import jakarta.inject.Singleton;",
+                "@Module(includes = {InnerModule.class, ScenarioOnlyModule.class})",
+                "public class OuterModule {",
+                "  @Provides @Singleton static Integer provideCount() { return 1; }",
+                "}"),
+            module(
+                "InnerModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class InnerModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "ScenarioOnlyModule",
+                "@Module",
+                "public class ScenarioOnlyModule {",
+                "  @Provides @ScenarioScope static Long provideLong() { return 1L; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.splitModules())
+        .extracting(m -> m.module().getSimpleName().toString())
+        .containsExactly("OuterModule", "InnerModule");
+    assertThat(names(split(model, "OuterModule").rootMethods())).containsExactly("provideCount");
+    assertThat(names(split(model, "InnerModule").scenarioMethods())).containsExactly("provide");
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ScenarioOnlyModule");
+    assertThat(model.scopedProvisionMethods().values())
+        .containsExactlyInAnyOrder("testSomeService", "javaLangLong");
+  }
+
+  @Test
+  void unscopedBindingsDependingOnScenarioBindingsMoveToScenarioSide() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Provider; import jakarta.inject.Singleton;",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton public static String provideName() { return \"name\"; }",
+            "  @Provides public static Integer provideCount(Provider<SomeService> s) { return 1; }",
+            "  @Provides public static Long provideBig(Integer count) { return 1L; }",
+            "  @Provides public static Short provideSmall(String name) { return 1; }");
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(names(split.rootMethods())).containsExactly("provideName", "provideSmall");
+    assertThat(names(split.scenarioMethods()))
+        .containsExactly("provide", "provideCount", "provideBig");
+  }
+
+  @Test
+  void rootBindingDependingOnScenarioBindingHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton;",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton",
+            "  public static String provideName(SomeService s) { return \"name\"; }");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Binding SomeModule.provideName() is installed on the root component but depends on"
+                + " test.SomeService, which is only bound per scenario (by SomeModule.provide())");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void splitModuleWithInstanceProvidesUsesItsConstructor() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named; import jakarta.inject.Singleton;",
+            "  private final String prefix;",
+            "  SomeModule(@Named(\"prefix\") String prefix) { this.prefix = prefix; }",
+            "  @Provides @ScenarioScope SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton static Integer provideCount() { return 1; }");
+
+    assertThat(compilation).succeeded();
+    SplitModule split = split(captured.get().value(), "SomeModule");
+    assertThat(split.needsInstance()).isTrue();
+    assertThat(split.constructor().getParameters()).hasSize(1);
+  }
+
+  @Test
+  void splitModuleWithInstanceProvidesAndSeveralConstructorsHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton;",
+            "  SomeModule() {}",
+            "  SomeModule(String name) {}",
+            "  @Provides @ScenarioScope SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton static Integer provideCount() { return 1; }");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.SomeModule mixes @ScenarioScope with other scopes and has instance"
+                + " @Provides methods");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void scenarioScopedMultibindingContributionGetsNoProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import dagger.multibindings.IntoSet;",
+            "  @Provides @IntoSet @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  private static SplitModule split(ProcessingModel model, String simpleName) {
+    return model.splitModules().stream()
+        .filter(s -> s.module().getSimpleName().contentEquals(simpleName))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private static List<String> names(List<ExecutableElement> methods) {
+    return methods.stream().map(m -> m.getSimpleName().toString()).toList();
   }
 
   @Test
