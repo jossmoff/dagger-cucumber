@@ -10,7 +10,7 @@
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
 | `Binding X.m() is installed on the root component but depends on ..., which is only bound per scenario` | A `@Singleton` binding depends on a `@ScenarioScope` one |
 | `Module X mixes @ScenarioScope with other scopes and has instance @Provides methods` | A split module without a constructor the processor can call |
-| `cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist` | A module includes, or a binding uses, a class that never appears, not even from another annotation processor |
+| `cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist` | A module includes, or a binding (or an `@Inject` class it depends on) uses, a class that never appears, not even from another annotation processor |
 | `@Component.Builder is missing setters for required modules or components: [X]` | A mixed module with constructor arguments has no setter on your own builder |
 | `... are re-declared in its package, but Y is not accessible there` | A split module inherits a package-private include or subcomponent from another package |
 | `Module X is included by a module that mixes @ScenarioScope with other scopes ... but a scenario module also installs it` | One module needs splitting but a scenario module also includes it |
@@ -114,7 +114,7 @@ The same error reads `Module X is split because it is included by a module that 
 
 ## "cucumber-dagger cannot lay out the modules of X: ... refers to a type that does not exist"
 
-**Cause.** Modules are laid out by everything they include and every type their bindings use, so the processor waits for types that other annotation processors generate. This one still did not exist when compilation finished. javac usually reports the missing class as well.
+**Cause.** Modules are laid out by everything they include and every type their bindings use, including `@Inject` classes and subcomponents those bindings depend on, so the processor waits for types that other annotation processors generate. This one still did not exist when compilation finished. javac usually reports the missing class as well.
 
 **Fix.** Check the class name and that it is on the classpath, or that the annotation processor that generates it is configured.
 

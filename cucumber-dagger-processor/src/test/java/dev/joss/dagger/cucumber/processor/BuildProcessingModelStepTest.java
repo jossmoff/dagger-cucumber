@@ -1298,6 +1298,34 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
+  void unresolvedTypeArgumentOfModuleSuperclassIsReported() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.MixedModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.Base",
+                "package test;",
+                "public abstract class Base<T> {",
+                "  @dagger.Provides @jakarta.inject.Singleton T provideT() { return null; }",
+                "}"),
+            module(
+                "MixedModule",
+                "@Module",
+                "public class MixedModule extends Base<NotGeneratedYet> {",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: the superclass of"
+                + " test.MixedModule refers to a type that does not exist");
+  }
+
+  @Test
   void injectCyclesDoNotCacheProvisionalAnswers() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 

@@ -53,7 +53,7 @@ record SplitModule(
    * created once for the root component.
    */
   boolean rootInstance() {
-    return rootMethods.stream().anyMatch(SplitModule::isInstanceMethod);
+    return hasInstanceMethod(rootMethods);
   }
 
   /**
@@ -61,7 +61,12 @@ record SplitModule(
    * created once per scenario, as Dagger does for a module installed in a subcomponent.
    */
   boolean scenarioInstance() {
-    return scenarioMethods.stream().anyMatch(SplitModule::isInstanceMethod);
+    return hasInstanceMethod(scenarioMethods);
+  }
+
+  /** Returns {@code true} if a binding in {@code methods} is called on a module instance. */
+  static boolean hasInstanceMethod(List<ExecutableElement> methods) {
+    return methods.stream().anyMatch(SplitModule::isInstanceMethod);
   }
 
   static boolean isInstanceMethod(ExecutableElement method) {

@@ -1627,4 +1627,151 @@ class CucumberDaggerProcessorTest {
             generated(compilation, "test.Mixed_CucumberScenarioBindings"))
         .contains("Long lines(");
   }
+
+  @Test
+  void includeThatNeverResolvesLeavesNoCucumberDaggerModuleBehind() {
+    Compilation compilation = compile(COMPONENT_WITH_MIXED, SOME_SERVICE, MIXED_INCLUDING_HELPER);
+
+    // An early CucumberDaggerModule would refer to GeneratedScopedComponent, never generated once
+    // the layout fails, adding errors that hide the real one.
+    assertThat(compilation).failed();
+    org.assertj.core.api.Assertions.assertThat(compilation.errors())
+        .noneMatch(error -> error.getMessage(null).contains("GeneratedScopedComponent"));
+  }
+
+  @Test
+  void moduleIncludingCucumberDaggerModuleStillGenerates() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.AppModule.class, test.Mixed.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.AppModule",
+                "package test;",
+                "@dagger.Module(includes = CucumberDaggerModule.class)",
+                "public class AppModule {}"),
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public class Mixed {",
+                "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Once generated, CucumberDaggerModule refers to types generated after the layout; walking it
+    // would wait for them until the final round.
+    assertThat(compilation).succeeded();
+    assertThat(compilation).generatedSourceFile("test.GeneratedCucumberAppComponent");
+  }
+
+  @Test
+  void injectClassUsingATypeThatNeverResolvesIsReportedInTheFinalRound() {
+    Compilation compilation =
+        compile(
+            COMPONENT_WITH_MIXED,
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Reader",
+                "package test;",
+                "public class Reader {",
+                "  @jakarta.inject.Inject Reader(other.GenService service) {}",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public class Mixed {",
+                "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  @Provides static Long lines(Reader reader) { return 1L; }",
+                "}"));
+
+    // Generating in the final round would leave the wrapper unprocessed by Dagger.
+    assertThat(compilation)
+        .hadErrorContaining(
+            "cucumber-dagger cannot lay out the modules of test.AppComponent: parameter service of"
+                + " the constructor of test.Reader refers to a type that does not exist");
+  }
+
+  @Test
+  void layoutErrorsAreReportedOnceWhenPlacementWaitsForAType() {
+    Compilation compilation =
+        javac()
+            .withProcessors(new CucumberDaggerProcessor(), new InjectedTypeProcessor())
+            .compile(
+                COMPONENT_WITH_MIXED,
+                SOME_SERVICE,
+                JavaFileObjects.forSourceLines(
+                    "test.Reader",
+                    "package test;",
+                    "public class Reader {",
+                    "  @jakarta.inject.Inject Reader(other.GenService service) {}",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "test.Mixed",
+                    "package test;",
+                    "import dagger.Module;",
+                    "import dagger.Provides;",
+                    "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                    "@Module",
+                    "public class Mixed {",
+                    "  Mixed(Integer a) {}",
+                    "  Mixed(Long b) {}",
+                    "  @Provides @jakarta.inject.Singleton Integer count() { return 1; }",
+                    "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                    "  @Provides static Long lines(Reader reader) { return 1L; }",
+                    "}"));
+
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  void privateSplitModuleIncludedByANestedSplitModuleIsReported() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Outer.Mixed.class})",
+                "public interface AppComponent {}"),
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Outer",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "public class Outer {",
+                "  @Module(includes = Inner.class)",
+                "  public static class Mixed {",
+                "    @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "    @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "  }",
+                "  @Module",
+                "  private static class Inner {",
+                "    @Provides @jakarta.inject.Singleton static Long id() { return 1L; }",
+                "    @Provides @ScenarioScope static Double rate() { return 1.0; }",
+                "  }",
+                "}"));
+
+    // Inner's own generated halves are top-level classes, which could not call it.
+    assertThat(compilation).hadErrorContaining("test.Outer.Inner is not accessible there");
+  }
 }

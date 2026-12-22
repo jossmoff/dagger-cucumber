@@ -144,8 +144,10 @@ public final class CucumberDaggerProcessor extends AbstractProcessor {
     if (result.isDeferred()) {
       // The user's component may list CucumberDaggerModule itself. Its content does not depend on
       // the layout, so write it now: waiting for a class only this processor generates would never
-      // end.
-      generator.generateCucumberDaggerModule(input.rootPackage(), input.rootComponent());
+      // end. Otherwise leave it, as it refers to types only generated once the layout succeeds.
+      if (ModuleLayout.mayNameOwnModule(ctx, input.rootComponent())) {
+        generator.generateCucumberDaggerModule(input.rootPackage(), input.rootComponent());
+      }
       deferred =
           new Deferred(
               input.rootComponent().getQualifiedName().toString(),
