@@ -65,6 +65,27 @@ final class AnnotationUtils {
   }
 
   /**
+   * Returns the subset of {@code annotationMirrors} whose annotation type is meta-annotated with
+   * any of {@code targetMetas}. Used to treat the {@code jakarta.inject} and legacy {@code
+   * javax.inject} meta-annotations ({@code Scope}, {@code Qualifier}) alike; {@code null} entries
+   * are ignored.
+   */
+  List<AnnotationMirror> findMetaAnnotatedWithAny(
+      List<? extends AnnotationMirror> annotationMirrors, TypeElement... targetMetas) {
+    List<AnnotationMirror> result = new ArrayList<>();
+    for (AnnotationMirror am : annotationMirrors) {
+      TypeElement annoType = (TypeElement) am.getAnnotationType().asElement();
+      for (TypeElement targetMeta : targetMetas) {
+        if (isMetaAnnotatedWith(annoType, targetMeta)) {
+          result.add(am);
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
    * Returns the {@link TypeMirror}s found in the {@code Class[]}-valued attribute {@code
    * memberName} of annotation {@code annoType} on {@code element}.
    *

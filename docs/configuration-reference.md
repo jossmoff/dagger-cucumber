@@ -40,7 +40,8 @@ static Basket provideBasket(PriceList priceList) {
 | Rule | Detail |
 |---|---|
 | Method-level only | Class-level `@ScenarioScope` has no effect |
-| Qualifiers | `@ScenarioScope` + `@Named` (or any `@Qualifier`) is supported; inject the qualified type into step-definition constructors |
+| Qualifiers | `@ScenarioScope` + `@Named` or any `jakarta`/`javax` `@Qualifier` is supported; inject the qualified type into step-definition constructors |
+| One scope per module tree | A module tree with `@ScenarioScope` bindings cannot also declare `@Singleton` bindings; keep them in separate modules |
 | Lifecycle | New instance per scenario; same instance at all injection sites within a scenario |
 
 ## @Component.Builder and @BindsInstance
@@ -104,7 +105,7 @@ Example: root component in `com.example.tests` → discovers `com.example.tests`
 | Feature | Scope | Example |
 |---|---|---|
 | `@Provides` | Root or scenario | `@Provides @Singleton static PriceList provide(...)` |
-| `@Binds` | Root or scenario | `@Binds @Singleton abstract Formatter bind(PlainFormatter impl)` |
+| `@Binds` | Root or scenario | `@Binds @Singleton abstract Formatter bind(PlainFormatter impl)` or `@Binds @ScenarioScope abstract Formatter bind(PlainFormatter impl)` |
 | `@BindsOptionalOf` | Root | `@BindsOptionalOf abstract VoucherService optional()` |
 | `@IntoSet` | Root | `@Provides @IntoSet @Singleton static String provideCard()` |
 | `Provider<T>` | Root or scenario | `Provider<ReceiptFormatter>` in constructor |
@@ -112,4 +113,4 @@ Example: root component in `com.example.tests` → discovers `com.example.tests`
 | `@ScenarioScope` | Scenario | `@Provides @ScenarioScope static Basket provide(...)` |
 | `@Component.Builder` | Root | Inner `Builder` with `@Nullable @BindsInstance` params |
 
-Qualified `@ScenarioScope` bindings (`@ScenarioScope` + `@Named` or a custom `@Qualifier`) are supported. See [Scenario scope](scenario-scope.md#qualified-bindings).
+Qualified `@ScenarioScope` bindings (`@ScenarioScope` + `@Named` or a custom `@Qualifier`, from `jakarta.inject` or `javax.inject`) are supported on `@Provides` and `@Binds` methods, in listed and included modules. See [Scenario scope](scenario-scope.md#qualified-bindings).

@@ -5,11 +5,11 @@
 | Scope | Lifetime | Annotation |
 |---|---|---|
 | `@Singleton` | Entire test run | On `@Provides` method or component |
-| `@ScenarioScope` | Single scenario | On `@Provides` method only |
+| `@ScenarioScope` | Single scenario | On `@Provides` or `@Binds` method only |
 
 ## Declaring a scoped binding
 
-Add `@Provides @ScenarioScope` to a method in a `@Module` and list that module on your root `@Component`. The processor moves it to the generated subcomponent automatically.
+Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)`. The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically.
 
 ```java
 @Module
@@ -67,7 +67,7 @@ cucumber.execution.parallel.config.fixed.parallelism=4
 
 ## Qualified bindings
 
-Use a qualifier (`@Named` or your own `@Qualifier`) to provide several scenario-scoped bindings of the same type:
+Use a qualifier to provide several scenario-scoped bindings of the same type. Any qualifier Dagger accepts works: `@Named` or your own `@Qualifier`, from `jakarta.inject` or the legacy `javax.inject`, on `@Provides` or `@Binds` methods:
 
 ```java
 @Provides @ScenarioScope @Named("primary")
@@ -92,5 +92,7 @@ Each qualified binding is a separate per-scenario instance, shared by every inje
 
 | Constraint | Detail |
 |---|---|
-| Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` methods |
+| Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` or `@Binds` methods |
+| One scope per module tree | A listed module whose tree (the module plus everything it includes) declares any `@ScenarioScope` binding is installed in the per-scenario component as a whole. That tree cannot also declare `@Singleton` (or other non-`@Reusable` scoped) bindings; keep those in a separate module. Unscoped bindings are fine. |
+| No shared modules | A module cannot be included both by a scenario-scoped tree and by a module that stays on the root component |
 | One suite per JVM | Running multiple independent Cucumber test runs concurrently in the same JVM is not supported (`ObjectFactoryHolder` is a JVM-wide singleton) |

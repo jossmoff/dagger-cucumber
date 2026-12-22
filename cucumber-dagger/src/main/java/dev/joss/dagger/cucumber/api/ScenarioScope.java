@@ -12,13 +12,17 @@ import java.lang.annotation.Target;
  *
  * <p>A new instance is created at the start of each scenario and discarded when the scenario ends.
  *
- * <p>Apply {@code @ScenarioScope} to a {@code @Provides} method inside a Dagger {@code @Module}
- * that is listed in the root {@code @Component}. The annotation processor includes that module in
- * the generated scoped subcomponent and exposes the return type as a provision method.
+ * <p>Apply {@code @ScenarioScope} to a {@code @Provides} or {@code @Binds} method inside a Dagger
+ * {@code @Module} that is listed in the root {@code @Component}, directly or through another listed
+ * module's {@code includes}. The annotation processor installs that module tree in the generated
+ * scoped subcomponent and exposes the return type of each unqualified binding as a provision
+ * method. Such a module tree must not also declare {@code @Singleton} (or other
+ * non-{@code @Reusable} scoped) bindings.
  *
- * <p>Qualified bindings ({@code @Named} or any custom {@code @Qualifier}) are also supported. They
- * get no provision method, but Dagger injects them wherever the qualified type is requested, for
- * example in step-definition constructors.
+ * <p>Qualified bindings ({@code @Named} or any custom {@code jakarta.inject} or {@code
+ * javax.inject} {@code @Qualifier}) are also supported. They get no provision method, so they
+ * cannot be looked up by class through the object factory, but Dagger injects them wherever the
+ * qualified type is requested, for example in step-definition constructors.
  *
  * <pre>{@code
  * @Module
