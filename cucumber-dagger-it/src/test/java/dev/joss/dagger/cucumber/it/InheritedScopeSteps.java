@@ -9,23 +9,53 @@ import jakarta.inject.Named;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Steps that verify scenario-scoped bindings reached through a module superclass, and an unscoped
- * module shared by the root and scenario-scoped module trees.
+ * Steps that verify scenario-scoped bindings reached through module inheritance (a superclass, a
+ * generic superclass and an interface), and an unscoped module shared by the root and
+ * scenario-scoped module trees.
  */
 public final class InheritedScopeSteps {
 
   private final AtomicLong inheritedMethod;
   private final AtomicLong inheritedInclude;
   private final String greeting;
+  private final AtomicLong generic;
+  private final ScopedCounter secondary;
+  private final ScopedCounter interfaceAlias;
 
   @Inject
   public InheritedScopeSteps(
       @Named("inheritedMethod") AtomicLong inheritedMethod,
       @Named("inheritedInclude") AtomicLong inheritedInclude,
-      @Named("greeting") String greeting) {
+      @Named("greeting") String greeting,
+      AtomicLong generic,
+      @Named("secondary") ScopedCounter secondary,
+      @Named("interfaceAlias") ScopedCounter interfaceAlias) {
     this.inheritedMethod = inheritedMethod;
     this.inheritedInclude = inheritedInclude;
     this.greeting = greeting;
+    this.generic = generic;
+    this.secondary = secondary;
+    this.interfaceAlias = interfaceAlias;
+  }
+
+  @When("I increment the generic counter")
+  public void iIncrementTheGenericCounter() {
+    generic.incrementAndGet();
+  }
+
+  @Then("the generic counter is {int}")
+  public void theGenericCounterIs(int expected) {
+    assertThat(generic.get()).isEqualTo(expected);
+  }
+
+  @When("I increment the secondary counter")
+  public void iIncrementTheSecondaryCounter() {
+    secondary.increment();
+  }
+
+  @Then("the interface alias counter is {int}")
+  public void theInterfaceAliasCounterIs(int expected) {
+    assertThat(interfaceAlias.get()).isEqualTo(expected);
   }
 
   @When("I increment the inherited counters")

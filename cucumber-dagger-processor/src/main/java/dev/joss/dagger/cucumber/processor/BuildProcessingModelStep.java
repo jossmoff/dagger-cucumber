@@ -15,8 +15,12 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 
 /**
@@ -28,9 +32,9 @@ import javax.tools.Diagnostic;
  * <ul>
  *   <li>Scans each module listed in the root {@code @Component}, together with every module it
  *       transitively includes (including through {@code @Module} superclasses), for
- *       {@code @Provides}/{@code @Binds} {@code @ScenarioScope} methods, inherited ones included. A
- *       listed module whose include tree declares any such method is installed in the scoped
- *       subcomponent instead of the root component.
+ *       {@code @Provides}/{@code @Binds} {@code @ScenarioScope} methods, including accessible ones
+ *       inherited from superclasses and interfaces. A listed module whose include tree declares any
+ *       such method is installed in the scoped subcomponent instead of the root component.
  *   <li>Builds a scoped provision method for each unqualified {@code @ScenarioScope} binding.
  *       Qualified bindings ({@code @Named} or any {@code jakarta}/{@code javax} {@code @Qualifier})
  *       get no provision method; Dagger injects them into step-definition constructors directly.
@@ -68,7 +72,7 @@ final class BuildProcessingModelStep
       for (TypeElement module : tree) {
         for (ExecutableElement method : bindingMethods(ctx, module)) {
           if (ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.scenarioScope)) {
-            addScopedProvisionMethod(ctx, method, scopedProvisionMethods);
+            addScopedProvisionMethod(ctx, method, module, scopedProvisionMethods);
           } else {
             hasErrors |= reportForeignScope(ctx, method, module, listedModule);
           }
@@ -144,21 +148,32 @@ final class BuildProcessingModelStep
   }
 
   /**
-   * Returns the {@code @Provides} and {@code @Binds} methods of {@code module}, including those it
-   * inherits from its superclasses, as Dagger does.
+   * Returns the {@code @Provides} and {@code @Binds} methods that are members of {@code module}:
+   * declared on it, or inherited from a superclass or interface. As in Dagger, inherited members
+   * that {@code module} cannot access (private, or package-private in another package) are skipped.
    */
   private static List<ExecutableElement> bindingMethods(ProcessingContext ctx, TypeElement module) {
     List<ExecutableElement> methods = new ArrayList<>();
-    for (TypeElement type : typeHierarchy(ctx, module)) {
-      for (Element enclosed : type.getEnclosedElements()) {
-        if (enclosed.getKind() != ElementKind.METHOD) continue;
-        if (ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerProvides)
-            || ctx.annotationUtils.hasAnnotation(enclosed, ctx.knownTypes.daggerBinds)) {
-          methods.add((ExecutableElement) enclosed);
-        }
-      }
+    for (Element member : ctx.processingEnv.getElementUtils().getAllMembers(module)) {
+      if (member.getKind() != ElementKind.METHOD) continue;
+      if (!ctx.annotationUtils.hasAnnotation(member, ctx.knownTypes.daggerProvides)
+          && !ctx.annotationUtils.hasAnnotation(member, ctx.knownTypes.daggerBinds)) continue;
+      if (!isAccessibleFrom(ctx, member, module)) continue;
+      methods.add((ExecutableElement) member);
     }
     return methods;
+  }
+
+  private static boolean isAccessibleFrom(
+      ProcessingContext ctx, Element member, TypeElement module) {
+    if (member.getEnclosingElement().equals(module)) return true;
+    Set<Modifier> modifiers = member.getModifiers();
+    if (modifiers.contains(Modifier.PRIVATE)) return false;
+    if (modifiers.contains(Modifier.PUBLIC) || modifiers.contains(Modifier.PROTECTED)) return true;
+    // Interface members are implicitly public; other package-private members need the same package.
+    if (member.getEnclosingElement().getKind() == ElementKind.INTERFACE) return true;
+    Elements elements = ctx.processingEnv.getElementUtils();
+    return elements.getPackageOf(member).equals(elements.getPackageOf(module));
   }
 
   /** Returns {@code type} followed by its superclasses, excluding {@code java.lang.Object}. */
@@ -194,18 +209,24 @@ final class BuildProcessingModelStep
    * are reachable by Dagger via step-definition {@code @Inject} constructors; an unqualified
    * provision method for them would be a missing binding, and the {@code Class<?>}-keyed resolver
    * dispatch could not address them anyway.
+   *
+   * <p>The return type is resolved as a member of {@code module}, so a method inherited from a
+   * generic superclass (e.g. {@code T provide()} in {@code Base<T>}) yields the specialised type.
    */
   private static void addScopedProvisionMethod(
-      ProcessingContext ctx, ExecutableElement method, Map<TypeName, String> provisionMethods) {
+      ProcessingContext ctx,
+      ExecutableElement method,
+      TypeElement module,
+      Map<TypeName, String> provisionMethods) {
     if (isQualified(ctx, method)) return;
-    TypeName returnTypeName = TypeName.get(method.getReturnType());
-    TypeElement returnTypeElement =
-        (TypeElement) ctx.processingEnv.getTypeUtils().asElement(method.getReturnType());
+    Types types = ctx.processingEnv.getTypeUtils();
+    TypeMirror returnType =
+        ((ExecutableType) types.asMemberOf((DeclaredType) module.asType(), method)).getReturnType();
     String methodName =
-        returnTypeElement != null
+        types.asElement(returnType) instanceof TypeElement returnTypeElement
             ? NamingStrategy.provisionMethodName(returnTypeElement)
             : method.getSimpleName().toString();
-    provisionMethods.putIfAbsent(returnTypeName, methodName);
+    provisionMethods.putIfAbsent(TypeName.get(returnType), methodName);
   }
 
   /**

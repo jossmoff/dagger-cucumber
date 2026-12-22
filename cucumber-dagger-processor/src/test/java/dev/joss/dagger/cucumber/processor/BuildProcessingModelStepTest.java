@@ -2,9 +2,11 @@ package dev.joss.dagger.cucumber.processor;
 
 import static com.google.testing.compile.CompilationSubject.assertThat;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.JavaFileObjects;
+import com.palantir.javapoet.ClassName;
 import dev.joss.dagger.cucumber.processor.pipeline.StepResult;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -460,6 +462,106 @@ class BuildProcessingModelStepTest {
         .extracting(m -> m.getSimpleName().toString())
         .containsExactly("ChildModule");
     assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  @Test
+  void scenarioScopeMethodInheritedFromGenericSuperclassUsesSpecialisedReturnType() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "BaseModule",
+                "@Module",
+                "public abstract class BaseModule<T> {",
+                "  @Provides @ScenarioScope T provide() { return create(); }",
+                "  abstract T create();",
+                "}"),
+            module(
+                "ChildModule",
+                "@Module",
+                "public class ChildModule extends BaseModule<SomeService> {",
+                "  @Override SomeService create() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ChildModule");
+    assertThat(model.scopedProvisionMethods())
+        .containsExactly(entry(ClassName.get("test", "SomeService"), "testSomeService"));
+  }
+
+  @Test
+  void bindsScenarioScopeMethodInheritedFromInterfaceScopesTheListedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.BindsModule.class",
+            source("test.Service", "package test;", "public interface Service {}"),
+            source(
+                "test.ServiceImpl",
+                "package test;",
+                "public class ServiceImpl implements Service {",
+                "  @jakarta.inject.Inject ServiceImpl() {}",
+                "}"),
+            module(
+                "BindsContract",
+                "import dagger.Binds;",
+                "@Module",
+                "public interface BindsContract {",
+                "  @Binds @ScenarioScope Service bind(ServiceImpl impl);",
+                "}"),
+            module(
+                "BindsModule",
+                "@Module",
+                "public abstract class BindsModule implements BindsContract {}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("BindsModule");
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testService");
+  }
+
+  @Test
+  void inaccessiblePackagePrivateSuperclassBindingIsIgnored() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.base.BaseModule",
+                "package test.base;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class BaseModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"),
+            module(
+                "ChildModule",
+                "@Module",
+                "public class ChildModule extends test.base.BaseModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+    assertThat(captured.get().value().scopedProvisionMethods().values())
+        .containsExactly("testSomeService");
   }
 
   @Test

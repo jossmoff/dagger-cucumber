@@ -30,6 +30,14 @@ Feature: Qualified @ScenarioScope bindings
     When I increment the inherited counters
     Then the inherited counters are 1
 
+  Scenario: A binding inherited from a generic superclass is scenario-scoped
+    When I increment the generic counter
+    Then the generic counter is 1
+
+  Scenario: A @Binds inherited from an interface is scenario-scoped
+    When I increment the secondary counter
+    Then the interface alias counter is 1
+
   Scenario: An unscoped module shared by root and scenario-scoped modules resolves
     Then the shared greeting is "hello"
 
@@ -40,3 +48,5 @@ Feature: Qualified @ScenarioScope bindings
     And the alias counter is 0
     And the legacy counter is 0
     And the inherited counters are 0
+    And the generic counter is 0
+    And the interface alias counter is 0

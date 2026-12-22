@@ -17,6 +17,8 @@ import jakarta.inject.Singleton;
       QualifiedScopedModule.class,
       QualifiedBindsModule.class,
       LegacyScopedModules.class,
-      InheritedScopedModule.class
+      InheritedScopedModule.class,
+      GenericScopedModule.class,
+      InterfaceBindsModule.class
     })
 public interface FunctionalTestConfig {}
