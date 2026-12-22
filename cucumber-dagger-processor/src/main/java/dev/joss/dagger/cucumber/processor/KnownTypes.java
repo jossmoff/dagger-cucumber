@@ -26,8 +26,17 @@ final class KnownTypes {
   /** {@code dagger.Component.Builder} - inner annotation type inside {@code dagger.Component} */
   final TypeElement daggerComponentBuilder;
 
+  /** {@code dagger.Module} */
+  final TypeElement daggerModule;
+
   /** {@code dagger.Provides} */
   final TypeElement daggerProvides;
+
+  /** {@code dagger.Binds} */
+  final TypeElement daggerBinds;
+
+  /** {@code dagger.Reusable} - a scope that Dagger allows in any component */
+  final TypeElement daggerReusable;
 
   /** {@code jakarta.inject.Inject} */
   final TypeElement jakartaInject;
@@ -43,15 +52,26 @@ final class KnownTypes {
    */
   final TypeElement jakartaQualifier;
 
+  /** {@code javax.inject.Scope} - legacy scope meta-annotation, still accepted by Dagger */
+  final TypeElement javaxScope;
+
+  /** {@code javax.inject.Qualifier} - legacy qualifier meta-annotation, still accepted by Dagger */
+  final TypeElement javaxQualifier;
+
   KnownTypes(ProcessingEnvironment processingEnv) {
     Elements elements = processingEnv.getElementUtils();
     cucumberDaggerConfiguration = elements.getTypeElement(API_PKG + ".CucumberDaggerConfiguration");
     scenarioScope = elements.getTypeElement(API_PKG + ".ScenarioScope");
     daggerComponent = elements.getTypeElement("dagger.Component");
     daggerComponentBuilder = elements.getTypeElement("dagger.Component.Builder");
+    daggerModule = elements.getTypeElement("dagger.Module");
     daggerProvides = elements.getTypeElement("dagger.Provides");
+    daggerBinds = elements.getTypeElement("dagger.Binds");
+    daggerReusable = elements.getTypeElement("dagger.Reusable");
     jakartaInject = elements.getTypeElement("jakarta.inject.Inject");
     jakartaScope = elements.getTypeElement("jakarta.inject.Scope");
     jakartaQualifier = elements.getTypeElement("jakarta.inject.Qualifier");
+    javaxScope = elements.getTypeElement("javax.inject.Scope");
+    javaxQualifier = elements.getTypeElement("javax.inject.Qualifier");
   }
 }

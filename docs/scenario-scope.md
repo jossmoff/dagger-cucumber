@@ -5,11 +5,11 @@
 | Scope | Lifetime | Annotation |
 |---|---|---|
 | `@Singleton` | Entire test run | On `@Provides` method or component |
-| `@ScenarioScope` | Single scenario | On `@Provides` method only |
+| `@ScenarioScope` | Single scenario | On `@Provides` or `@Binds` method only |
 
 ## Declaring a scoped binding
 
-Add `@Provides @ScenarioScope` to a method in a `@Module` and list that module on your root `@Component`. The processor moves it to the generated subcomponent automatically.
+Add `@ScenarioScope` to a `@Provides` or `@Binds` method in a `@Module`. List that module on your root `@Component`, either directly or through another listed module's `@Module(includes = ...)` (including `includes` and binding methods inherited from a `@Module` superclass). The processor moves the listed module, and everything it includes, into the generated per-scenario subcomponent automatically.
 
 ```java
 @Module
@@ -65,10 +65,33 @@ cucumber.execution.parallel.config.fixed.parallelism=4
 
 **`ObjectFactoryHolder` constraint:** `ObjectFactoryHolder` is a single-JVM-wide registry. It holds a reference to the single `DaggerObjectFactory` that Cucumber creates via the `ObjectFactory` SPI — there is always exactly one factory per test run. Parallel scenarios all share this factory, which is safe because the per-scenario state is in `ThreadLocal` fields. Do not attempt to run multiple independent Cucumber suites in the same JVM concurrently.
 
+## Qualified bindings
+
+Use a qualifier to provide several scenario-scoped bindings of the same type. Any qualifier Dagger accepts works: `@Named` or your own `@Qualifier`, from `jakarta.inject` or the legacy `javax.inject`, on `@Provides` or `@Binds` methods:
+
+```java
+@Provides @ScenarioScope @Named("primary")
+static Basket providePrimaryBasket(PriceList priceList) { return new Basket(priceList); }
+
+@Provides @ScenarioScope @Named("secondary")
+static Basket provideSecondaryBasket(PriceList priceList) { return new Basket(priceList); }
+```
+
+Inject them with the matching qualifier:
+
+```java
+public final class BasketSteps {
+    @Inject
+    public BasketSteps(@Named("primary") Basket primary, @Named("secondary") Basket secondary) { ... }
+}
+```
+
+Each qualified binding is a separate per-scenario instance, shared by every injection site in that scenario. Qualified bindings are wired by Dagger into step-definition constructors and other bindings. Cucumber never looks them up by class, so they get no provision method on the generated scoped component.
+
 ## Constraints
 
 | Constraint | Detail |
 |---|---|
-| No qualifiers | `@ScenarioScope` + `@Named` on the same method → compile error |
-| Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` methods |
+| Method-level only | Annotating a class with `@ScenarioScope` has no effect; use `@Provides` or `@Binds` methods |
+| One scope per module tree | A listed module whose tree (the module plus everything it includes) declares any `@ScenarioScope` binding is installed in the per-scenario component as a whole. That tree cannot also declare `@Singleton` (or other non-`@Reusable` scoped) bindings; keep those in a separate module. Unscoped and `@Reusable` bindings are fine, including in a module that the root side also includes. |
 | One suite per JVM | Running multiple independent Cucumber test runs concurrently in the same JVM is not supported (`ObjectFactoryHolder` is a JVM-wide singleton) |

@@ -2,13 +2,18 @@ package dev.joss.dagger.cucumber.processor;
 
 import static com.google.testing.compile.CompilationSubject.assertThat;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.JavaFileObjects;
+import com.palantir.javapoet.ClassName;
 import dev.joss.dagger.cucumber.processor.pipeline.StepResult;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.lang.model.element.TypeElement;
+import javax.tools.JavaFileObject;
 import org.junit.jupiter.api.Test;
 
 class BuildProcessingModelStepTest {
@@ -121,7 +126,446 @@ class BuildProcessingModelStepTest {
   }
 
   @Test
-  void qualifiedScenarioScopeMethodHaltsAndEmitsError() {
+  void namedScenarioScopeMethodIncludesModuleWithoutProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named;",
+            "  @Provides @ScenarioScope @Named(\"foo\")",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void customQualifiedScenarioScopeMethodIncludesModuleWithoutProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Qualifier;",
+            "  @Qualifier @interface Primary {}",
+            "  @Provides @ScenarioScope @Primary",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void qualifiedAndUnqualifiedScenarioScopeMethodsOfSameTypeYieldOneProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Named;",
+            "  @Provides @ScenarioScope @Named(\"foo\")",
+            "  public static SomeService provideFoo() { return new SomeService(); }",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  @Test
+  void javaxQualifiedScenarioScopeMethodIncludesModuleWithoutProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import javax.inject.Named;",
+            "  @Provides @ScenarioScope @Named(\"foo\")",
+            "  public static SomeService provide() { return new SomeService(); }");
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("SomeModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void bindsScenarioScopeMethodsAreScopedAndOnlyUnqualifiedGetProvisionMethod() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.BindsModule.class",
+            source("test.Service", "package test;", "public interface Service {}"),
+            source(
+                "test.ServiceImpl",
+                "package test;",
+                "public class ServiceImpl implements Service {",
+                "  @jakarta.inject.Inject ServiceImpl() {}",
+                "}"),
+            module(
+                "BindsModule",
+                "import dagger.Binds;",
+                "import jakarta.inject.Named;",
+                "@Module",
+                "public abstract class BindsModule {",
+                "  @Binds @ScenarioScope abstract Service bind(ServiceImpl impl);",
+                "  @Binds @ScenarioScope @Named(\"x\") abstract Service bindNamed(ServiceImpl impl);",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("BindsModule");
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testService");
+  }
+
+  @Test
+  void scenarioScopeMethodInIncludedModuleScopesTheListedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.OuterModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "OuterModule",
+                "@Module(includes = InnerModule.class)",
+                "public class OuterModule {}"),
+            module(
+                "InnerModule",
+                "import jakarta.inject.Named;",
+                "@Module",
+                "public class InnerModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "  @Provides @ScenarioScope @Named(\"x\")",
+                "  static SomeService provideNamed() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("OuterModule");
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  @Test
+  void singletonBindingInScenarioScopedModuleHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import jakarta.inject.Singleton;",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Singleton",
+            "  public static String provideName() { return \"name\"; }");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "@Singleton binding provideName() cannot be installed in the per-scenario component."
+                + " Module test.SomeModule declares @ScenarioScope bindings");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void singletonBindingInModuleIncludedByScenarioScopedModuleHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.OuterModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "OuterModule",
+                "@Module(includes = InnerModule.class)",
+                "public class OuterModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "InnerModule",
+                "import javax.inject.Singleton;",
+                "@Module",
+                "public class InnerModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.InnerModule is included by test.OuterModule, which declares"
+                + " @ScenarioScope bindings");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void reusableAndUnscopedBindingsAreAllowedInScenarioScopedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileWithScopedModule(
+            captured,
+            "import dagger.Reusable;",
+            "  @Provides @ScenarioScope",
+            "  public static SomeService provide() { return new SomeService(); }",
+            "  @Provides @Reusable",
+            "  public static String provideName() { return \"name\"; }",
+            "  @Provides",
+            "  public static Integer provideCount() { return 1; }");
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+  }
+
+  @Test
+  void unscopedModuleSharedByRootAndScenarioScopedTreesIsAllowed() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ScopedModule.class, test.RootModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "ScopedModule",
+                "@Module(includes = SharedModule.class)",
+                "public class ScopedModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "RootModule",
+                "@Module(includes = SharedModule.class)",
+                "public class RootModule {}"),
+            module(
+                "SharedModule",
+                "import dagger.Reusable;",
+                "@Module",
+                "public class SharedModule {",
+                "  @Provides static String provideName() { return \"name\"; }",
+                "  @Provides @Reusable static Integer provideCount() { return 1; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().value().userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ScopedModule");
+  }
+
+  @Test
+  void singletonModuleSharedByRootAndScenarioScopedTreesHaltsAndEmitsError() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ScopedModule.class, test.RootModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "ScopedModule",
+                "@Module(includes = SharedModule.class)",
+                "public class ScopedModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            module(
+                "RootModule",
+                "@Module(includes = SharedModule.class)",
+                "public class RootModule {}"),
+            module(
+                "SharedModule",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class SharedModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"));
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.SharedModule is included by test.ScopedModule, which declares"
+                + " @ScenarioScope bindings");
+    assertThat(captured.get().isFailed()).isTrue();
+  }
+
+  @Test
+  void scenarioScopeMethodInModuleIncludedBySuperclassScopesTheListedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module("ChildModule", "@Module", "public class ChildModule extends BaseModule {}"),
+            module(
+                "BaseModule",
+                "@Module(includes = InnerModule.class)",
+                "public abstract class BaseModule {}"),
+            module(
+                "InnerModule",
+                "import jakarta.inject.Named;",
+                "@Module",
+                "public class InnerModule {",
+                "  @Provides @ScenarioScope @Named(\"x\")",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ChildModule");
+    assertThat(model.scopedProvisionMethods()).isEmpty();
+  }
+
+  @Test
+  void scenarioScopeMethodInheritedFromSuperclassScopesTheListedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module("ChildModule", "@Module", "public class ChildModule extends BaseModule {}"),
+            module(
+                "BaseModule",
+                "@Module",
+                "public abstract class BaseModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ChildModule");
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testSomeService");
+  }
+
+  @Test
+  void scenarioScopeMethodInheritedFromGenericSuperclassUsesSpecialisedReturnType() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            module(
+                "BaseModule",
+                "@Module",
+                "public abstract class BaseModule<T> {",
+                "  @Provides @ScenarioScope T provide() { return create(); }",
+                "  abstract T create();",
+                "}"),
+            module(
+                "ChildModule",
+                "@Module",
+                "public class ChildModule extends BaseModule<SomeService> {",
+                "  @Override SomeService create() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("ChildModule");
+    assertThat(model.scopedProvisionMethods())
+        .containsExactly(entry(ClassName.get("test", "SomeService"), "testSomeService"));
+  }
+
+  @Test
+  void bindsScenarioScopeMethodInheritedFromInterfaceScopesTheListedModule() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.BindsModule.class",
+            source("test.Service", "package test;", "public interface Service {}"),
+            source(
+                "test.ServiceImpl",
+                "package test;",
+                "public class ServiceImpl implements Service {",
+                "  @jakarta.inject.Inject ServiceImpl() {}",
+                "}"),
+            module(
+                "BindsContract",
+                "import dagger.Binds;",
+                "@Module",
+                "public interface BindsContract {",
+                "  @Binds @ScenarioScope Service bind(ServiceImpl impl);",
+                "}"),
+            module(
+                "BindsModule",
+                "@Module",
+                "public abstract class BindsModule implements BindsContract {}"));
+
+    assertThat(compilation).succeeded();
+    ProcessingModel model = captured.get().value();
+    assertThat(model.userScopedModules())
+        .extracting(m -> m.getSimpleName().toString())
+        .containsExactly("BindsModule");
+    assertThat(model.scopedProvisionMethods().values()).containsExactly("testService");
+  }
+
+  @Test
+  void inaccessiblePackagePrivateSuperclassBindingIsIgnored() {
+    AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
+
+    Compilation compilation =
+        compileModel(
+            captured,
+            "test.ChildModule.class",
+            source("test.SomeService", "package test;", "public class SomeService {}"),
+            source(
+                "test.base.BaseModule",
+                "package test.base;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class BaseModule {",
+                "  @Provides @Singleton static String provideName() { return \"name\"; }",
+                "}"),
+            module(
+                "ChildModule",
+                "@Module",
+                "public class ChildModule extends test.base.BaseModule {",
+                "  @Provides @ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().isFailed()).isFalse();
+    assertThat(captured.get().value().scopedProvisionMethods().values())
+        .containsExactly("testSomeService");
+  }
+
+  @Test
+  void qualifiedRootProvisionMethodsAreExcludedFromDispatch() {
     AtomicReference<StepResult<ProcessingModel>> captured = new AtomicReference<>();
 
     Compilation compilation =
@@ -133,33 +577,87 @@ class BuildProcessingModelStepTest {
                   new CollectedStepDefs(root, "test", new LinkedHashMap<>(), null);
               captured.set(new BuildProcessingModelStep().execute(ctx, input));
             },
-            JavaFileObjects.forSourceLines(
-                "test.SomeService", "package test;", "public class SomeService {}"),
-            JavaFileObjects.forSourceLines(
-                "test.SomeModule",
-                "package test;",
-                "import dagger.Module;",
-                "import dagger.Provides;",
-                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
-                "import jakarta.inject.Named;",
-                "@Module",
-                "public class SomeModule {",
-                "  @Provides @ScenarioScope @Named(\"foo\")",
-                "  public static SomeService provide() { return new SomeService(); }",
-                "}"),
-            JavaFileObjects.forSourceLines(
+            source(
                 "test.AppComponent",
                 "package test;",
                 "import dagger.Component;",
                 "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "import jakarta.inject.Named;",
                 "@CucumberDaggerConfiguration",
-                "@Component(modules = {test.SomeModule.class})",
-                "public interface AppComponent {}"));
+                "@Component(modules = {})",
+                "public interface AppComponent {",
+                "  String name();",
+                "  @Named(\"other\") String otherName();",
+                "}"));
 
-    assertThat(compilation)
-        .hadErrorContaining(
-            "Qualified @ScenarioScope provider methods are not currently supported");
-    assertThat(captured.get().isFailed()).isTrue();
+    assertThat(compilation).succeeded();
+    assertThat(captured.get().value().rootProvisionMethods().values()).containsExactly("name");
+  }
+
+  /**
+   * Compiles {@code test.SomeModule} (the given import line followed by the given body lines)
+   * registered on a root component, capturing the result of {@link BuildProcessingModelStep}.
+   */
+  private static Compilation compileWithScopedModule(
+      AtomicReference<StepResult<ProcessingModel>> captured,
+      String extraImport,
+      String... moduleBodyLines) {
+    List<String> moduleLines = new ArrayList<>();
+    moduleLines.add(extraImport);
+    moduleLines.add("@Module");
+    moduleLines.add("public class SomeModule {");
+    moduleLines.addAll(List.of(moduleBodyLines));
+    moduleLines.add("}");
+
+    return compileModel(
+        captured,
+        "test.SomeModule.class",
+        source("test.SomeService", "package test;", "public class SomeService {}"),
+        module("SomeModule", moduleLines.toArray(String[]::new)));
+  }
+
+  /**
+   * Compiles {@code sources} plus a root {@code test.AppComponent} listing {@code
+   * componentModules}, capturing the result of {@link BuildProcessingModelStep}.
+   */
+  private static Compilation compileModel(
+      AtomicReference<StepResult<ProcessingModel>> captured,
+      String componentModules,
+      JavaFileObject... sources) {
+    List<JavaFileObject> allSources = new ArrayList<>(List.of(sources));
+    allSources.add(
+        source(
+            "test.AppComponent",
+            "package test;",
+            "import dagger.Component;",
+            "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+            "@CucumberDaggerConfiguration",
+            "@Component(modules = {" + componentModules + "})",
+            "public interface AppComponent {}"));
+    return StepTestSupport.compile(
+        ctx -> {
+          TypeElement root =
+              ctx.processingEnv.getElementUtils().getTypeElement("test.AppComponent");
+          CollectedStepDefs input =
+              new CollectedStepDefs(root, "test", new LinkedHashMap<>(), null);
+          captured.set(new BuildProcessingModelStep().execute(ctx, input));
+        },
+        allSources.toArray(JavaFileObject[]::new));
+  }
+
+  /** Builds {@code test.<simpleName>} with the common Dagger module imports prepended. */
+  private static JavaFileObject module(String simpleName, String... lines) {
+    List<String> allLines = new ArrayList<>();
+    allLines.add("package test;");
+    allLines.add("import dagger.Module;");
+    allLines.add("import dagger.Provides;");
+    allLines.add("import dev.joss.dagger.cucumber.api.ScenarioScope;");
+    allLines.addAll(List.of(lines));
+    return source("test." + simpleName, allLines.toArray(String[]::new));
+  }
+
+  private static JavaFileObject source(String fullyQualifiedName, String... lines) {
+    return JavaFileObjects.forSourceLines(fullyQualifiedName, lines);
   }
 
   @Test

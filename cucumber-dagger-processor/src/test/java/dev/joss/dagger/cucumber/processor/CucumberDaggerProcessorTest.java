@@ -288,7 +288,7 @@ class CucumberDaggerProcessorTest {
   }
 
   @Test
-  void qualifiedScenarioScopeProviderMethodEmitsCompileError() {
+  void qualifiedScenarioScopeProviderMethodsAreIncludedWithoutProvisionMethods() {
     Compilation compilation =
         compile(
             JavaFileObjects.forSourceLines(
@@ -310,16 +310,130 @@ class CucumberDaggerProcessorTest {
                 "import jakarta.inject.Named;",
                 "@Module",
                 "public class SomeModule {",
-                "  @Provides @ScenarioScope @Named(\"foo\")",
-                "  public static SomeService provideSomeService() {",
-                "    return new SomeService();",
-                "  }",
+                "  @Provides @ScenarioScope @Named(\"primary\")",
+                "  public static SomeService providePrimary() { return new SomeService(); }",
+                "  @Provides @ScenarioScope @Named(\"secondary\")",
+                "  public static SomeService provideSecondary() { return new SomeService(); }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.MySteps",
+                "package test;",
+                "import jakarta.inject.Inject;",
+                "import jakarta.inject.Named;",
+                "public class MySteps {",
+                "  @Inject public MySteps(",
+                "      @Named(\"primary\") SomeService primary,",
+                "      @Named(\"secondary\") SomeService secondary) {}",
                 "}"));
 
-    assertThat(compilation).failed();
+    assertThat(compilation).succeeded();
     assertThat(compilation)
-        .hadErrorContaining(
-            "Qualified @ScenarioScope provider methods are not currently supported");
+        .generatedSourceFile("test.GeneratedScopedModule")
+        .contentsAsUtf8String()
+        .contains("SomeModule.class");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedComponent")
+        .contentsAsUtf8String()
+        .contains("testMySteps()");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedComponent")
+        .contentsAsUtf8String()
+        .doesNotContain("testSomeService()");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedCucumberAppComponent")
+        .contentsAsUtf8String()
+        .doesNotContain("SomeModule.class");
+  }
+
+  @Test
+  void parameterizedScenarioScopeBindingsAreLeftOutOfClassKeyedDispatch() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.ChildModule.class, test.DirectModule.class})",
+                "public interface AppComponent {}"),
+            JavaFileObjects.forSourceLines(
+                "test.BaseModule",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public abstract class BaseModule<T> {",
+                "  @Provides @ScenarioScope T provide() { return create(); }",
+                "  abstract T create();",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.ChildModule",
+                "package test;",
+                "import dagger.Module;",
+                "import java.util.ArrayList;",
+                "import java.util.List;",
+                "@Module",
+                "public class ChildModule extends BaseModule<List<String>> {",
+                "  @Override List<String> create() { return new ArrayList<>(); }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.DirectModule",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import java.util.HashMap;",
+                "import java.util.Map;",
+                "@Module",
+                "public class DirectModule {",
+                "  @Provides @ScenarioScope",
+                "  static Map<String, Integer> provide() { return new HashMap<>(); }",
+                "}"));
+
+    // Compilation includes the generated sources, so an invalid List<String>.class would fail it.
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("List<String>");
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("Map<String, Integer>");
+    assertThat(compilation)
+        .generatedSourceFile("test.GeneratedScopedModule")
+        .contentsAsUtf8String()
+        .contains("ChildModule.class");
+  }
+
+  @Test
+  void parameterizedRootProvisionMethodsAreLeftOutOfClassKeyedDispatch() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "import java.util.List;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {})",
+                "public interface AppComponent {",
+                "  List<String> names();",
+                "  String[] tags();",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .doesNotContain("List<String>");
+    assertThat(compilation)
+        .generatedSourceFile("dev.joss.dagger.cucumber.generated.GeneratedComponentResolver")
+        .contentsAsUtf8String()
+        .contains("String[].class");
   }
 
   @Test

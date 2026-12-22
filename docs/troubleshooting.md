@@ -8,7 +8,7 @@
 | `GeneratedComponentResolver not found` | Processor not configured or `@CucumberDaggerConfiguration` missing |
 | `Only one @CucumberDaggerConfiguration is allowed` | Two interfaces annotated |
 | `@CucumberDaggerConfiguration can only be applied to interfaces` | Annotation on a class |
-| `Qualified @ScenarioScope provider methods are not currently supported` | `@ScenarioScope` + `@Named` on same method |
+| `@Singleton binding ...() cannot be installed in the per-scenario component` | `@Singleton` and `@ScenarioScope` bindings in the same module tree |
 | `has neither a static create() nor a static builder() method` | `dagger-compiler` not configured so Dagger did not generate a component implementation |
 | `Multiple CucumberDaggerComponent factories found` | Two subprojects merged onto one classpath |
 
@@ -80,28 +80,29 @@ public interface IntegrationTestConfig {}
 
 ---
 
-## "Qualified @ScenarioScope provider methods are not currently supported"
+## "@Singleton binding ...() cannot be installed in the per-scenario component"
 
 ```
-error: Qualified @ScenarioScope provider methods are not currently supported
+error: @Singleton binding providePriceList() cannot be installed in the per-scenario component. Module com.example.ShopModule declares @ScenarioScope bindings, so it is installed there. Move the @Singleton binding to a separate module.
 ```
 
-**Cause.** A `@Provides` method combines `@ScenarioScope` with a qualifier like `@Named`.
+**Cause.** A module with any `@ScenarioScope` binding is installed in the per-scenario subcomponent, together with every module it includes. A `@Singleton` (or other custom-scoped) binding in that tree would end up in the subcomponent too, where Dagger rejects it.
 
-**Fix.** Remove the qualifier. To distinguish multiple bindings of the same type, introduce a dedicated wrapper type:
+**Fix.** Keep scenario-scoped and root-scoped bindings in separate modules, and list both on the root `@Component`:
 
 ```java
-public final class PrimaryBasket {
-    public final Basket basket;
-    public PrimaryBasket(Basket basket) { this.basket = basket; }
+@Module
+public final class ShopModule {
+    @Provides @Singleton static PriceList providePriceList() { ... }
 }
 
-@Provides
-@ScenarioScope
-static PrimaryBasket providePrimaryBasket(ApiClient client) {
-    return new PrimaryBasket(new Basket(client));
+@Module
+public final class ScenarioModule {
+    @Provides @ScenarioScope static Basket provideBasket(PriceList priceList) { ... }
 }
 ```
+
+`@Reusable` and unscoped bindings are allowed in a scenario-scoped module.
 
 ---
 
