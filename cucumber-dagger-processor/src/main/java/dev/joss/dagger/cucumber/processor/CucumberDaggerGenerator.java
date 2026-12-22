@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.ProcessingEnvironment;
-import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -60,7 +59,7 @@ final class CucumberDaggerGenerator {
     generateSplitModules(model);
     generateGeneratedScopedModule(model);
     generateGeneratedScopedComponent(model);
-    generateCucumberDaggerModule(model);
+    generateCucumberDaggerModule(model.rootPackage(), model.rootComponent());
     generateComponentResolver(model);
     generateCucumberRootComponent(model);
     generateServiceFile(model);
@@ -73,7 +72,9 @@ final class CucumberDaggerGenerator {
   private void generateSplitModules(ProcessingModel model) {
     if (model.splitModules().isEmpty()) return;
     SplitModuleGenerator generator = new SplitModuleGenerator(processingEnv);
-    AnnotationSpec instanceScope = rootScopes(model).getFirst();
+    List<AnnotationSpec> wrapperScopes = wrapperScopes(model);
+    // Only used for root module instances, which make the wrapper scoped.
+    AnnotationSpec instanceScope = wrapperScopes.isEmpty() ? null : wrapperScopes.getFirst();
     for (SplitModule split : model.splitModules()) {
       String packageName =
           processingEnv
@@ -90,15 +91,19 @@ final class CucumberDaggerGenerator {
   /**
    * Returns the scopes of the generated root wrapper component: the root component's own scopes;
    * else the scopes of the scoped bindings split modules install on the root; else {@code
-   * jakarta.inject.Singleton}. Never empty.
+   * jakarta.inject.Singleton} if a split module is instantiated once for the root; else none. The
+   * first one also scopes the root module instances.
    */
-  private static List<AnnotationSpec> rootScopes(ProcessingModel model) {
-    List<AnnotationMirror> scopes =
-        model.scopeAnnotations().isEmpty() ? model.splitRootScopes() : model.scopeAnnotations();
-    if (scopes.isEmpty()) {
-      return List.of(AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build());
+  private static List<AnnotationSpec> wrapperScopes(ProcessingModel model) {
+    if (!model.scopeAnnotations().isEmpty()) {
+      return model.scopeAnnotations().stream().map(AnnotationSpec::get).toList();
     }
-    return scopes.stream().map(AnnotationSpec::get).toList();
+    if (!model.splitRootScopes().isEmpty()) {
+      return model.splitRootScopes().stream().map(AnnotationSpec::get).toList();
+    }
+    return model.needsRootModuleInstance()
+        ? List.of(AnnotationSpec.builder(ClassName.get("jakarta.inject", "Singleton")).build())
+        : List.of();
   }
 
   /**
@@ -194,11 +199,10 @@ final class CucumberDaggerGenerator {
    * subcomponent and provides the raw-type {@code ScenarioScopedComponent.Builder} binding that
    * bridges the generated builder to the interface method on {@code CucumberDaggerComponent}.
    */
-  private void generateCucumberDaggerModule(ProcessingModel model) {
-    ClassName generatedScopedComponentName =
-        ClassName.get(model.rootPackage(), "GeneratedScopedComponent");
+  void generateCucumberDaggerModule(String rootPackage, TypeElement rootComponent) {
+    ClassName generatedScopedComponentName = ClassName.get(rootPackage, "GeneratedScopedComponent");
     ClassName generatedScopedBuilderName =
-        ClassName.get(model.rootPackage(), "GeneratedScopedComponent", "Builder");
+        ClassName.get(rootPackage, "GeneratedScopedComponent", "Builder");
     ClassName scenarioScopedBuilderName =
         ClassName.get(API_PKG, "ScenarioScopedComponent", "Builder");
 
@@ -231,7 +235,7 @@ final class CucumberDaggerGenerator {
             .addMethod(providesMethod)
             .build();
 
-    writeJavaFile(model.rootPackage(), moduleType, model.rootComponent());
+    writeJavaFile(rootPackage, moduleType, rootComponent);
   }
 
   /**
@@ -383,11 +387,7 @@ final class CucumberDaggerGenerator {
 
     // A split module's scoped root-side bindings and its root module instance are installed on the
     // wrapper, so it needs their scopes even when the user's root component declares none.
-    if (!model.scopeAnnotations().isEmpty()
-        || model.needsRootModuleInstance()
-        || !model.splitRootScopes().isEmpty()) {
-      rootScopes(model).forEach(builder::addAnnotation);
-    }
+    wrapperScopes(model).forEach(builder::addAnnotation);
 
     // If the user declared @Component.Builder, generate a matching builder on the wrapper that
     // extends the user's builder with a covariant terminal-method return type. This ensures Dagger

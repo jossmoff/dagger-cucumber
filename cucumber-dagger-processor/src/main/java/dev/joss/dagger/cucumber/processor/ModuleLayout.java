@@ -122,8 +122,14 @@ final class ModuleLayout {
       TypeElement componentBuilder) {
     ModuleLayout layout = new ModuleLayout(ctx);
     List<TypeElement> listed = new ArrayList<>();
+    // The user's component may list CucumberDaggerModule, this processor's own output. It binds
+    // nothing the layout needs, and it refers to types generated only after the layout.
+    String ownModule =
+        ctx.processingEnv.getElementUtils().getPackageOf(rootComponent).getQualifiedName()
+            + ".CucumberDaggerModule";
     for (TypeMirror mirror : listedModules) {
-      if (ctx.processingEnv.getTypeUtils().asElement(mirror) instanceof TypeElement module) {
+      if (ctx.processingEnv.getTypeUtils().asElement(mirror) instanceof TypeElement module
+          && !module.getQualifiedName().contentEquals(ownModule)) {
         listed.add(module);
       }
     }
@@ -147,6 +153,11 @@ final class ModuleLayout {
     }
     for (TypeElement module : listed) layout.place(module, /* listed= */ true);
     List<SplitModule> splits = layout.planSplits(componentBuilder);
+    // Placement also follows @Inject classes and subcomponent graphs, which can use types that do
+    // not exist yet either. In the final round, Dagger and javac report those themselves.
+    if (layout.sawUnresolvedType && ctx.mayDefer) {
+      return new Result(List.of(), List.of(), Map.of(), List.of(), Set.of(), true, false);
+    }
     return new Result(
         List.copyOf(layout.listedScenarioModules),
         splits,
@@ -172,6 +183,8 @@ final class ModuleLayout {
     for (TypeElement module : listed) all.addAll(tree(module));
     for (TypeElement module : all) {
       for (TypeElement type : typeHierarchy(ctx, module)) {
+        // typeHierarchy stops at a superclass that does not resolve, missing its bindings.
+        if (type.getSuperclass().getKind() == TypeKind.ERROR) return type;
         if (hasUnresolvedClassLiteral(type, ctx.knownTypes.daggerModule, "includes")
             || hasUnresolvedClassLiteral(type, ctx.knownTypes.daggerModule, "subcomponents")) {
           return type;
@@ -337,8 +350,10 @@ final class ModuleLayout {
       for (String member : List.of("includes", "subcomponents")) {
         for (TypeMirror declared :
             ctx.annotationUtils.getClassArrayValue(type, ctx.knownTypes.daggerModule, member)) {
+          // A split include is never named by the generated code; only its public halves are.
           if (!(types.asElement(declared) instanceof TypeElement declaredElement)
-              || isReferenceableFrom(declaredElement, module)) {
+              || isReferenceableFrom(declaredElement, module)
+              || (member.equals("includes") && allSplitModules().contains(declaredElement))) {
             continue;
           }
           String source =
@@ -391,7 +406,14 @@ final class ModuleLayout {
     return declaredTypes(module, "subcomponents");
   }
 
+  private final Map<String, List<TypeElement>> declaredTypesMemo = new HashMap<>();
+
   private List<TypeElement> declaredTypes(TypeElement module, String member) {
+    return declaredTypesMemo.computeIfAbsent(
+        member + " " + module.getQualifiedName(), _k -> scanDeclaredTypes(module, member));
+  }
+
+  private List<TypeElement> scanDeclaredTypes(TypeElement module, String member) {
     List<TypeElement> declared = new ArrayList<>();
     for (TypeElement type : typeHierarchy(ctx, module)) {
       for (TypeMirror mirror :
@@ -430,8 +452,6 @@ final class ModuleLayout {
 
   /** Unique keys bound explicitly anywhere: module methods and root builder instances. */
   private final Set<String> explicitKeys = new LinkedHashSet<>();
-
-  private boolean explicitKeysCollected = false;
 
   /**
    * Unique keys bound only in the per-scenario subcomponent, mapped to their binding (a method, a
@@ -480,7 +500,11 @@ final class ModuleLayout {
    */
   private final Set<String> injectWalk = new HashSet<>();
 
-  private boolean injectWalkActive = false;
+  /**
+   * Whether placement reached a type that does not resolve yet (in an {@code @Inject} class or a
+   * subcomponent graph), so its answer may change once the type is generated.
+   */
+  private boolean sawUnresolvedType = false;
 
   /** Errors already reported, so repeated planning passes report each problem once. */
   private final Set<Element> reported = new HashSet<>();
@@ -491,9 +515,10 @@ final class ModuleLayout {
    */
   private List<SplitModule> planSplits(TypeElement componentBuilder) {
     if (splitModules.isEmpty() || failed) return List.of();
-    planPlacement(componentBuilder);
+    collectExplicitKeys(componentBuilder);
+    planPlacement();
     while (!failed && promoteRootModulesNeedingScenario()) {
-      planPlacement(componentBuilder);
+      planPlacement();
     }
     return failed ? List.of() : finish();
   }
@@ -518,8 +543,25 @@ final class ModuleLayout {
     return includes;
   }
 
+  /**
+   * Collects every explicitly bound key. Promotion only moves modules between the root, scenario
+   * and split sets, so these never change.
+   */
+  private void collectExplicitKeys(TypeElement componentBuilder) {
+    Set<TypeElement> allModules = new LinkedHashSet<>();
+    for (TypeElement module : rootListedModules) allModules.addAll(tree(module));
+    for (TypeElement module : scenarioModules) allModules.addAll(tree(module));
+    for (TypeElement module : splitModules) allModules.addAll(tree(module));
+    for (TypeElement module : allModules) {
+      for (ExecutableElement method : methods(module)) {
+        bindingKey(method, module).ifPresent(explicitKeys::add);
+      }
+    }
+    if (componentBuilder != null) explicitKeys.addAll(bindsInstanceKeys(componentBuilder));
+  }
+
   /** Computes which side each split binding goes on, moving bindings until nothing changes. */
-  private void planPlacement(TypeElement componentBuilder) {
+  private void planPlacement() {
     scenarioKeys.clear();
     rootOptionalDeclarations.clear();
     scenarioOptionalDeclarations.clear();
@@ -539,20 +581,6 @@ final class ModuleLayout {
 
     Set<TypeElement> scenarioTrees = new LinkedHashSet<>();
     for (TypeElement module : scenarioModules) scenarioTrees.addAll(tree(module));
-
-    // Promotion only moves modules between these sets, so the explicit keys never change.
-    if (!explicitKeysCollected) {
-      Set<TypeElement> allModules = new LinkedHashSet<>(rootInstalled);
-      allModules.addAll(scenarioTrees);
-      allModules.addAll(allSplitModules());
-      for (TypeElement module : allModules) {
-        for (ExecutableElement method : methods(module)) {
-          bindingKey(method, module).ifPresent(explicitKeys::add);
-        }
-      }
-      recordBuilderInstances(componentBuilder);
-      explicitKeysCollected = true;
-    }
 
     for (TypeElement module : rootInstalled) {
       for (ExecutableElement method : methods(module)) {
@@ -748,9 +776,9 @@ final class ModuleLayout {
         checkDelegable(method, module);
         if (isScenarioScoped(method)) addScopedProvisionMethod(method, module);
       }
-      boolean rootInstance = rootSide.get(module).stream().anyMatch(ModuleLayout::isInstanceMethod);
+      boolean rootInstance = rootSide.get(module).stream().anyMatch(SplitModule::isInstanceMethod);
       boolean scenarioInstance =
-          scenarioSide.get(module).stream().anyMatch(ModuleLayout::isInstanceMethod);
+          scenarioSide.get(module).stream().anyMatch(SplitModule::isInstanceMethod);
       ExecutableElement constructor = null;
       if (rootInstance || scenarioInstance) {
         constructor = instanceConstructor(module);
@@ -777,8 +805,6 @@ final class ModuleLayout {
               List.copyOf(rootSide.get(module)),
               List.copyOf(scenarioSide.get(module)),
               constructor,
-              rootInstance,
-              scenarioInstance,
               typeMirrors(rootSubcomponents.get(module)),
               typeMirrors(scenarioSubcomponents.get(module)),
               listedSplitModules.contains(module),
@@ -794,32 +820,28 @@ final class ModuleLayout {
     return elements.stream().map(TypeElement::asType).toList();
   }
 
-  private static boolean isInstanceMethod(ExecutableElement method) {
-    return !method.getModifiers().contains(Modifier.STATIC) && !isAbstract(method);
-  }
-
   /**
-   * Records the root component builder's {@code @BindsInstance} values as explicit root bindings.
-   * Dagger accepts {@code @BindsInstance} on the setter or on its single parameter, and keys the
-   * value by the parameter only: a qualifier on the setter method is ignored.
+   * Returns the keys a component or subcomponent creator binds with {@code @BindsInstance}. Dagger
+   * accepts the annotation on the method or on the parameter, and keys the value by the parameter
+   * only: a qualifier on the method is ignored. Parameter types are resolved as members of the
+   * creator, so a setter inherited from a generic interface gets its concrete type.
    */
-  private void recordBuilderInstances(TypeElement componentBuilder) {
-    if (componentBuilder == null) return;
-    for (Element member : elements.getAllMembers(componentBuilder)) {
+  private Set<String> bindsInstanceKeys(TypeElement creator) {
+    Set<String> keys = new LinkedHashSet<>();
+    for (Element member : elements.getAllMembers(creator)) {
       if (member.getKind() != ElementKind.METHOD) continue;
-      ExecutableElement setter = (ExecutableElement) member;
-      if (setter.getParameters().size() != 1) continue;
-      VariableElement parameter = setter.getParameters().getFirst();
-      if (!ctx.annotationUtils.hasAnnotation(setter, ctx.knownTypes.daggerBindsInstance)
-          && !ctx.annotationUtils.hasAnnotation(parameter, ctx.knownTypes.daggerBindsInstance)) {
-        continue;
+      ExecutableElement method = (ExecutableElement) member;
+      boolean onMethod =
+          ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerBindsInstance);
+      for (int i = 0; i < method.getParameters().size(); i++) {
+        VariableElement parameter = method.getParameters().get(i);
+        if (onMethod
+            || ctx.annotationUtils.hasAnnotation(parameter, ctx.knownTypes.daggerBindsInstance)) {
+          keys.add(key(memberType(types, method, creator).getParameterTypes().get(i), parameter));
+        }
       }
-      // Resolve against the builder, so a setter inherited from a generic interface gets the
-      // concrete parameter type rather than its type variable.
-      TypeMirror parameterType =
-          memberType(types, setter, componentBuilder).getParameterTypes().getFirst();
-      explicitKeys.add(key(parameterType, parameter));
     }
+    return keys;
   }
 
   /**
@@ -914,15 +936,10 @@ final class ModuleLayout {
     String key = dependency.key();
     Optional<Element> memoised = injectMemo.get(key);
     if (memoised != null) return memoised;
-    boolean outermost = !injectWalkActive;
+    // The walk set is cleared when the outermost call returns, so it is empty only outside a walk.
+    boolean outermost = injectWalk.isEmpty();
     if (!injectWalk.add(key)) return Optional.empty();
-    injectWalkActive = true;
-    Optional<Element> result;
-    try {
-      result = constructedTypeNeedsScenario(dependency.type());
-    } finally {
-      if (outermost) injectWalkActive = false;
-    }
+    Optional<Element> result = constructedTypeNeedsScenario(dependency.type());
     if (result.isPresent()) {
       injectMemo.put(key, result);
     } else if (outermost) {
@@ -1109,6 +1126,9 @@ final class ModuleLayout {
     Set<String> ownKeys = new HashSet<>();
     List<Dependency> dependencies = new ArrayList<>();
     Set<TypeElement> modules = new LinkedHashSet<>();
+    if (hasUnresolvedClassLiteral(subcomponent, ctx.knownTypes.daggerSubcomponent, "modules")) {
+      sawUnresolvedType = true;
+    }
     for (TypeMirror module :
         ctx.annotationUtils.getClassArrayValue(
             subcomponent, ctx.knownTypes.daggerSubcomponent, "modules")) {
@@ -1124,18 +1144,7 @@ final class ModuleLayout {
       }
     }
     for (TypeElement creator : subcomponentCreators(subcomponent)) {
-      for (Element member : elements.getAllMembers(creator)) {
-        if (member.getKind() != ElementKind.METHOD) continue;
-        ExecutableElement method = (ExecutableElement) member;
-        for (int i = 0; i < method.getParameters().size(); i++) {
-          VariableElement parameter = method.getParameters().get(i);
-          if (ctx.annotationUtils.hasAnnotation(method, ctx.knownTypes.daggerBindsInstance)
-              || ctx.annotationUtils.hasAnnotation(parameter, ctx.knownTypes.daggerBindsInstance)) {
-            TypeMirror type = memberType(types, method, creator).getParameterTypes().get(i);
-            ownKeys.add(key(type, parameter));
-          }
-        }
-      }
+      ownKeys.addAll(bindsInstanceKeys(creator));
     }
     DeclaredType subcomponentType = (DeclaredType) subcomponent.asType();
     for (Element member : elements.getAllMembers(subcomponent)) {
@@ -1332,6 +1341,7 @@ final class ModuleLayout {
    * {@code @BindsOptionalOf} declarations, not only on {@code T}.
    */
   private Dependency dependency(TypeMirror type, Element annotated) {
+    if (isUnresolved(type)) sawUnresolvedType = true;
     TypeMirror boxedType = boxed(unwrapFramework(type));
     String collectionKey = isCollection(boxedType) ? key(normalised(boxedType), annotated) : null;
     String optionalKey = null;

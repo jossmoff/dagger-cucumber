@@ -115,7 +115,7 @@ public final class CucumberDaggerProcessor extends AbstractProcessor {
             .pipe(new DetectComponentBuilderStep())
             .pipe(new CollectStepDefsStep())
             .result();
-    if (!collected.isFailed()) buildAndGenerate(ctx, collected.value());
+    if (collected.status() == StepResult.Status.SUCCEEDED) buildAndGenerate(ctx, collected.value());
     return false;
   }
 
@@ -142,6 +142,10 @@ public final class CucumberDaggerProcessor extends AbstractProcessor {
   private void buildAndGenerate(ProcessingContext ctx, CollectedStepDefs input) {
     StepResult<ProcessingModel> result = new BuildProcessingModelStep().execute(ctx, input);
     if (result.isDeferred()) {
+      // The user's component may list CucumberDaggerModule itself. Its content does not depend on
+      // the layout, so write it now: waiting for a class only this processor generates would never
+      // end.
+      generator.generateCucumberDaggerModule(input.rootPackage(), input.rootComponent());
       deferred =
           new Deferred(
               input.rootComponent().getQualifiedName().toString(),

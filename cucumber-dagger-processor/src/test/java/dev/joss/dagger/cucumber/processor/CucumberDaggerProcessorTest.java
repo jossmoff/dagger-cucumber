@@ -1487,4 +1487,144 @@ class CucumberDaggerProcessorTest {
         .contains("Lines is included by a module that mixes scopes")
         .doesNotContain("Lines mixes");
   }
+
+  @Test
+  void rootComponentListingCucumberDaggerModuleStillGenerates() {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {CucumberDaggerModule.class})",
+                "public interface AppComponent {}"));
+
+    // The listed module is this processor's own output; waiting for it would never end.
+    assertThat(compilation).succeeded();
+    assertThat(compilation).generatedSourceFile("test.GeneratedCucumberAppComponent");
+  }
+
+  @Test
+  void checkedExceptionWrapperDoesNotClashWithAConstructorParameterNamedE() {
+    Compilation compilation =
+        compile(
+            COMPONENT_WITH_MIXED,
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public class Mixed {",
+                "  Mixed(Long e) throws java.io.IOException {}",
+                "  @Provides @jakarta.inject.Singleton Integer count() { return 1; }",
+                "  @Provides @ScenarioScope SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Generated sources are compiled: a second variable named e would not compile.
+    assertThat(compilation).succeeded();
+  }
+
+  @Test
+  void splitModuleIncludingAPackagePrivateSplitModuleFromItsSuperclassCompiles() {
+    Compilation compilation =
+        compile(
+            COMPONENT_WITH_MIXED,
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "other.Inner",
+                "package other;",
+                "@dagger.Module",
+                "class Inner {",
+                "  @dagger.Provides @jakarta.inject.Singleton static Long id() { return 1L; }",
+                "  @dagger.Provides @dev.joss.dagger.cucumber.api.ScenarioScope",
+                "  static Double rate() { return 1.0; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "other.Base",
+                "package other;",
+                "@dagger.Module(includes = Inner.class)",
+                "public abstract class Base {}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module",
+                "public class Mixed extends other.Base {",
+                "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    // Only Inner's public generated halves are referenced from test, never Inner itself.
+    assertThat(compilation).succeeded();
+  }
+
+  /** Generates {@code other.GenService}, an {@code @Inject} class, in the first round. */
+  @javax.annotation.processing.SupportedAnnotationTypes("*")
+  static final class InjectedTypeProcessor extends javax.annotation.processing.AbstractProcessor {
+    private boolean done = false;
+
+    @Override
+    public javax.lang.model.SourceVersion getSupportedSourceVersion() {
+      return javax.lang.model.SourceVersion.latestSupported();
+    }
+
+    @Override
+    public boolean process(
+        java.util.Set<? extends javax.lang.model.element.TypeElement> _annotations,
+        javax.annotation.processing.RoundEnvironment _roundEnv) {
+      if (done) return false;
+      done = true;
+      try (java.io.Writer writer =
+          processingEnv.getFiler().createSourceFile("other.GenService").openWriter()) {
+        writer.write(
+            "package other;\npublic class GenService {\n"
+                + "  @jakarta.inject.Inject public GenService(test.SomeService s) {}\n}\n");
+      } catch (java.io.IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+      return false;
+    }
+  }
+
+  @Test
+  void injectClassUsingATypeGeneratedLaterIsPlacedOnceItExists() throws Exception {
+    Compilation compilation =
+        javac()
+            .withProcessors(new CucumberDaggerProcessor(), new InjectedTypeProcessor())
+            .compile(
+                COMPONENT_WITH_MIXED,
+                SOME_SERVICE,
+                JavaFileObjects.forSourceLines(
+                    "test.Reader",
+                    "package test;",
+                    "public class Reader {",
+                    "  @jakarta.inject.Inject Reader(other.GenService service) {}",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "test.Mixed",
+                    "package test;",
+                    "import dagger.Module;",
+                    "import dagger.Provides;",
+                    "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                    "@Module",
+                    "public class Mixed {",
+                    "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                    "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                    "  @Provides static Long lines(Reader reader) { return 1L; }",
+                    "}"));
+
+    // other.GenService needs the per-scenario SomeService, so lines() belongs per scenario. In
+    // round 1 the type does not exist yet, which would have left lines() on the root.
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Mixed_CucumberScenarioBindings"))
+        .contains("Long lines(");
+  }
 }

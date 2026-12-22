@@ -2,6 +2,7 @@ package dev.joss.dagger.cucumber.processor;
 
 import java.util.List;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
 
@@ -17,11 +18,6 @@ import javax.lang.model.type.TypeMirror;
  * @param scenarioMethods binding methods installed in the per-scenario subcomponent
  * @param constructor the constructor used to create module instances, or {@code null} if the module
  *     has no instance {@code @Provides} methods
- * @param rootInstance whether a root-side binding is an instance method, so a module instance is
- *     created once for the root component
- * @param scenarioInstance whether a scenario-side binding is an instance method, so a module
- *     instance is created once per scenario, as Dagger does for a module installed in a
- *     subcomponent
  * @param rootSubcomponents the {@code @Module(subcomponents = ...)} declared by the module or its
  *     superclasses that stay on the root side
  * @param scenarioSubcomponents declared subcomponents that need per-scenario bindings, declared on
@@ -44,12 +40,32 @@ record SplitModule(
     List<ExecutableElement> rootMethods,
     List<ExecutableElement> scenarioMethods,
     ExecutableElement constructor,
-    boolean rootInstance,
-    boolean scenarioInstance,
     List<TypeMirror> rootSubcomponents,
     List<TypeMirror> scenarioSubcomponents,
     boolean listed,
     boolean mixesScopes,
     List<TypeElement> rootIncludes,
     List<TypeElement> scenarioIncludes,
-    List<TypeElement> splitIncludes) {}
+    List<TypeElement> splitIncludes) {
+
+  /**
+   * Returns {@code true} if a root-side binding is an instance method, so a module instance is
+   * created once for the root component.
+   */
+  boolean rootInstance() {
+    return rootMethods.stream().anyMatch(SplitModule::isInstanceMethod);
+  }
+
+  /**
+   * Returns {@code true} if a scenario-side binding is an instance method, so a module instance is
+   * created once per scenario, as Dagger does for a module installed in a subcomponent.
+   */
+  boolean scenarioInstance() {
+    return scenarioMethods.stream().anyMatch(SplitModule::isInstanceMethod);
+  }
+
+  static boolean isInstanceMethod(ExecutableElement method) {
+    return !method.getModifiers().contains(Modifier.STATIC)
+        && !method.getModifiers().contains(Modifier.ABSTRACT);
+  }
+}

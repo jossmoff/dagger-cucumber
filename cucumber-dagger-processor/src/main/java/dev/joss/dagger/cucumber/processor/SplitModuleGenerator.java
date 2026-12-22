@@ -95,7 +95,8 @@ final class SplitModuleGenerator {
   /**
    * Generates the types for {@code split}.
    *
-   * @param rootScope the scope of the root component, applied to the root module instance
+   * @param rootScope the scope of the root component, applied to the root module instance; may be
+   *     {@code null} when the module has no root instance
    */
   List<TypeSpec> generate(SplitModule split, AnnotationSpec rootScope) {
     List<TypeSpec> generated = new ArrayList<>();
@@ -224,18 +225,21 @@ final class SplitModuleGenerator {
             instanceName,
             TypeName.get(split.module().asType()),
             String.join(", ", arguments));
-    // Dagger only allows unchecked exceptions on @Provides methods, so wrap checked ones.
+    // Dagger only allows unchecked exceptions on @Provides methods, so wrap checked ones. The
+    // exception variable must not clash with a constructor parameter copied into this method.
     if (constructorType.getThrownTypes().stream().anyMatch(this::isChecked)) {
+      String exception = uniqueName("e", constructor);
       method
           .beginControlFlow("try")
           .addStatement(create)
-          .nextControlFlow("catch ($T | $T e)", RuntimeException.class, Error.class)
-          .addStatement("throw e")
-          .nextControlFlow("catch ($T e)", Throwable.class)
+          .nextControlFlow("catch ($T | $T $L)", RuntimeException.class, Error.class, exception)
+          .addStatement("throw $L", exception)
+          .nextControlFlow("catch ($T $L)", Throwable.class, exception)
           .addStatement(
-              "throw new $T($S, e)",
+              "throw new $T($S, $L)",
               IllegalStateException.class,
-              "Failed to create module " + split.module().getQualifiedName())
+              "Failed to create module " + split.module().getQualifiedName(),
+              exception)
           .endControlFlow();
     } else {
       method.addStatement(create);
