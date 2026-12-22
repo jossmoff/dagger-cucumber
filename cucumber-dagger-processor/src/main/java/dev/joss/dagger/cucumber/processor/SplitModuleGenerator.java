@@ -18,7 +18,6 @@ import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
-import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
@@ -30,12 +29,15 @@ import javax.lang.model.util.Types;
  *
  * <ul>
  *   <li>{@code <Module>_CucumberRootBindings}: the bindings installed on the root wrapper
- *       component, plus the provider of the shared module instance.
+ *       component, plus the provider of the root module instance.
  *   <li>{@code <Module>_CucumberScenarioBindings}: the bindings installed in the per-scenario
- *       subcomponent.
- *   <li>{@code <Module>_CucumberModuleInstance}: a holder for the single module instance, generated
- *       only when the module has instance {@code @Provides} methods. The holder type keeps the
- *       module itself out of the binding graph.
+ *       subcomponent, plus the provider of the per-scenario module instance.
+ *   <li>{@code <Module>_CucumberModuleInstance} and {@code
+ *       <Module>_CucumberScenarioModuleInstance}: holders for the module instance used by instance
+ *       {@code @Provides} methods on each side, generated only when that side has one. As when
+ *       Dagger installs a module itself, the root side creates one instance per component and the
+ *       scenario side one per scenario. The holder types keep the module itself out of the binding
+ *       graph.
  * </ul>
  *
  * <p>Each delegate copies the annotations of the original method and of its parameters (scope,
@@ -45,10 +47,14 @@ import javax.lang.model.util.Types;
  */
 final class SplitModuleGenerator {
 
-  private static final String ROOT_SUFFIX = "_CucumberRootBindings";
-  private static final String SCENARIO_SUFFIX = "_CucumberScenarioBindings";
-  private static final String INSTANCE_SUFFIX = "_CucumberModuleInstance";
-  private static final String INSTANCE_PROVIDER = "cucumberDaggerModuleInstance";
+  static final String ROOT_SUFFIX = "_CucumberRootBindings";
+  static final String SCENARIO_SUFFIX = "_CucumberScenarioBindings";
+  private static final String ROOT_INSTANCE_SUFFIX = "_CucumberModuleInstance";
+  private static final String SCENARIO_INSTANCE_SUFFIX = "_CucumberScenarioModuleInstance";
+  private static final String ROOT_INSTANCE_PROVIDER = "cucumberDaggerModuleInstance";
+  private static final String SCENARIO_INSTANCE_PROVIDER = "cucumberDaggerScenarioModuleInstance";
+  private static final ClassName SCENARIO_SCOPE =
+      ClassName.get(KnownTypes.API_PKG, "ScenarioScope");
   private static final ClassName DAGGER_MODULE = ClassName.get("dagger", "Module");
   private static final ClassName DAGGER_PROVIDES = ClassName.get("dagger", "Provides");
 
@@ -89,14 +95,15 @@ final class SplitModuleGenerator {
   /**
    * Generates the types for {@code split}.
    *
-   * @param instanceScope the scope of the root component, applied to the shared module instance
+   * @param rootScope the scope of the root component, applied to the root module instance
    */
-  List<TypeSpec> generate(SplitModule split, AnnotationSpec instanceScope) {
+  List<TypeSpec> generate(SplitModule split, AnnotationSpec rootScope) {
     List<TypeSpec> generated = new ArrayList<>();
-    ClassName instanceName =
-        split.needsInstance() ? generatedName(split.module(), INSTANCE_SUFFIX) : null;
-
-    if (instanceName != null) generated.add(instanceHolder(split.module(), instanceName));
+    TypeElement module = split.module();
+    ClassName rootInstance =
+        split.rootInstance() ? generatedName(module, ROOT_INSTANCE_SUFFIX) : null;
+    ClassName scenarioInstance =
+        split.scenarioInstance() ? generatedName(module, SCENARIO_INSTANCE_SUFFIX) : null;
 
     // Includes stay inside the split module's package (or another generated public module), so
     // package-private included modules remain accessible.
@@ -105,14 +112,15 @@ final class SplitModuleGenerator {
     split.splitIncludes().forEach(m -> rootIncludes.add(rootBindingsName(m)));
     TypeSpec.Builder root =
         bindingsModule(
-            rootBindingsName(split.module()),
-            split.module(),
+            rootBindingsName(module),
+            module,
             "root wrapper component",
             rootIncludes,
-            split.subcomponents());
-    split.rootMethods().forEach(m -> root.addMethod(delegate(m, split.module(), instanceName)));
-    if (instanceName != null) {
-      root.addMethod(instanceProvider(split, instanceName, instanceScope));
+            split.rootSubcomponents());
+    split.rootMethods().forEach(m -> root.addMethod(delegate(m, module, rootInstance)));
+    if (rootInstance != null) {
+      generated.add(instanceHolder(module, rootInstance, "the root component"));
+      root.addMethod(instanceProvider(split, ROOT_INSTANCE_PROVIDER, rootInstance, rootScope));
     }
     generated.add(root.build());
 
@@ -121,14 +129,21 @@ final class SplitModuleGenerator {
     split.splitIncludes().forEach(m -> scenarioIncludes.add(scenarioBindingsName(m)));
     TypeSpec.Builder scenario =
         bindingsModule(
-            scenarioBindingsName(split.module()),
-            split.module(),
+            scenarioBindingsName(module),
+            module,
             "per-scenario subcomponent",
             scenarioIncludes,
-            List.of());
-    split
-        .scenarioMethods()
-        .forEach(m -> scenario.addMethod(delegate(m, split.module(), instanceName)));
+            split.scenarioSubcomponents());
+    split.scenarioMethods().forEach(m -> scenario.addMethod(delegate(m, module, scenarioInstance)));
+    if (scenarioInstance != null) {
+      generated.add(instanceHolder(module, scenarioInstance, "each scenario"));
+      scenario.addMethod(
+          instanceProvider(
+              split,
+              SCENARIO_INSTANCE_PROVIDER,
+              scenarioInstance,
+              AnnotationSpec.builder(SCENARIO_SCOPE).build()));
+    }
     generated.add(scenario.build());
     return generated;
   }
@@ -157,13 +172,14 @@ final class SplitModuleGenerator {
         .addMethod(MethodSpec.constructorBuilder().addModifiers(Modifier.PRIVATE).build());
   }
 
-  private static TypeSpec instanceHolder(TypeElement module, ClassName name) {
+  private static TypeSpec instanceHolder(TypeElement module, ClassName name, String owner) {
     TypeName moduleType = TypeName.get(module.asType());
     return TypeSpec.classBuilder(name)
         .addJavadoc(
-            "Holds the single instance of {@link $T} shared by its generated root and scenario"
-                + " bindings. Generated by cucumber-dagger.\n",
-            ClassName.get(module))
+            "Holds the instance of {@link $T} used by its generated bindings for $L. Generated by"
+                + " cucumber-dagger.\n",
+            ClassName.get(module),
+            owner)
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
         .addField(moduleType, "module", Modifier.PRIVATE, Modifier.FINAL)
         .addMethod(
@@ -181,13 +197,13 @@ final class SplitModuleGenerator {
 
   /** {@code @Provides @<scope> static Holder instance(<ctor params>) { new Holder(new M(...)) }} */
   private MethodSpec instanceProvider(
-      SplitModule split, ClassName instanceName, AnnotationSpec instanceScope) {
+      SplitModule split, String methodName, ClassName instanceName, AnnotationSpec scope) {
     ExecutableElement constructor = split.constructor();
-    ExecutableType constructorType = memberType(constructor, split.module());
+    ExecutableType constructorType = ModuleLayout.memberType(types, constructor, split.module());
     MethodSpec.Builder method =
-        MethodSpec.methodBuilder(INSTANCE_PROVIDER)
+        MethodSpec.methodBuilder(methodName)
             .addAnnotation(DAGGER_PROVIDES)
-            .addAnnotation(instanceScope)
+            .addAnnotation(scope)
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .returns(instanceName);
     List<String> arguments = addParameters(method, constructor, constructorType);
@@ -219,7 +235,7 @@ final class SplitModuleGenerator {
   /** Generates the delegate for one binding method of the split module. */
   private MethodSpec delegate(
       ExecutableElement original, TypeElement module, ClassName instanceName) {
-    ExecutableType memberType = memberType(original, module);
+    ExecutableType memberType = ModuleLayout.memberType(types, original, module);
     MethodSpec.Builder method =
         MethodSpec.methodBuilder(original.getSimpleName().toString())
             .addModifiers(Modifier.PUBLIC)
@@ -301,8 +317,11 @@ final class SplitModuleGenerator {
         && !types.isSubtype(thrown, elements.getTypeElement("java.lang.Error").asType());
   }
 
-  /** Copies an element's annotations, except {@code @Override}, which a delegate cannot carry. */
-  private static List<AnnotationSpec> copyAnnotations(Element element) {
+  /**
+   * Copies an element's annotations, except {@code @Override}, which a generated method without the
+   * original supertype cannot carry. Shared with the standalone wrapper builder.
+   */
+  static List<AnnotationSpec> copyAnnotations(Element element) {
     List<AnnotationSpec> annotations = new ArrayList<>();
     for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
       TypeElement type = (TypeElement) mirror.getAnnotationType().asElement();
@@ -318,9 +337,5 @@ final class SplitModuleGenerator {
     String name = base;
     while (taken.contains(name)) name = name + "_";
     return name;
-  }
-
-  private ExecutableType memberType(ExecutableElement executable, TypeElement module) {
-    return (ExecutableType) types.asMemberOf((DeclaredType) module.asType(), executable);
   }
 }

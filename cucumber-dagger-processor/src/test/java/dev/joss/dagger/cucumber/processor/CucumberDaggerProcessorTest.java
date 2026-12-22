@@ -1194,4 +1194,212 @@ class CucumberDaggerProcessorTest {
         .contentsAsUtf8String()
         .doesNotContain("Basket basket()");
   }
+
+  private static final javax.tools.JavaFileObject SOME_SERVICE =
+      JavaFileObjects.forSourceLines(
+          "test.SomeService", "package test;", "public class SomeService {}");
+
+  private static String generated(Compilation compilation, String name) throws Exception {
+    return compilation.generatedSourceFile(name).orElseThrow().getCharContent(true).toString();
+  }
+
+  @Test
+  void perScenarioInstanceBindingsUseAModuleInstanceCreatedPerScenario() throws Exception {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "import jakarta.inject.Singleton;",
+                "@Module",
+                "public class Mixed {",
+                "  private final java.util.List<String> log = new java.util.ArrayList<>();",
+                "  @Provides @Singleton Integer provideCount() { return log.size(); }",
+                "  @Provides @ScenarioScope SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Mixed_CucumberRootBindings"))
+        .contains("@Singleton")
+        .contains("Mixed_CucumberModuleInstance cucumberDaggerModuleInstance()")
+        .contains("Integer provideCount(Mixed_CucumberModuleInstance moduleInstance)");
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Mixed_CucumberScenarioBindings"))
+        .contains("@ScenarioScope")
+        .contains("Mixed_CucumberScenarioModuleInstance cucumberDaggerScenarioModuleInstance()")
+        .contains("SomeService provide(Mixed_CucumberScenarioModuleInstance moduleInstance)");
+    assertThat(compilation).generatedSourceFile("test.Mixed_CucumberScenarioModuleInstance");
+  }
+
+  @Test
+  void unscopedRootTakesEveryScopeInstalledThroughSplitModules() throws Exception {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {}"),
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.Legacy",
+                "package test;",
+                "@dagger.Module",
+                "public class Legacy {",
+                "  @dagger.Provides @javax.inject.Singleton static Integer count() { return 1; }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "import dagger.Module;",
+                "import dagger.Provides;",
+                "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+                "@Module(includes = Legacy.class)",
+                "public class Mixed {",
+                "  @Provides @jakarta.inject.Singleton static String name() { return \"\"; }",
+                "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.GeneratedCucumberAppComponent"))
+        .contains("import jakarta.inject.Singleton;")
+        .contains("@Singleton\n@javax.inject.Singleton\n");
+  }
+
+  @Test
+  void builderSetterForAModuleOnlyInstalledPerScenarioIsDropped() throws Exception {
+    Compilation compilation =
+        compile(
+            JavaFileObjects.forSourceLines(
+                "test.AppComponent",
+                "package test;",
+                "import dagger.BindsInstance;",
+                "import dagger.Component;",
+                "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+                "@CucumberDaggerConfiguration",
+                "@Component(modules = {test.Mixed.class})",
+                "public interface AppComponent {",
+                "  @Component.Builder interface Builder {",
+                "    Builder scenario(ScenarioModule module);",
+                "    @BindsInstance Builder name(String name);",
+                "    AppComponent build();",
+                "  }",
+                "}"),
+            SOME_SERVICE,
+            JavaFileObjects.forSourceLines(
+                "test.ScenarioModule",
+                "package test;",
+                "@dagger.Module",
+                "public class ScenarioModule {",
+                "  @dagger.Provides @dev.joss.dagger.cucumber.api.ScenarioScope",
+                "  static SomeService provide() { return new SomeService(); }",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "test.Mixed",
+                "package test;",
+                "@dagger.Module(includes = ScenarioModule.class)",
+                "public class Mixed {",
+                "  @dagger.Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+                "}"));
+
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.GeneratedCucumberAppComponent"))
+        .doesNotContain("extends AppComponent.Builder")
+        .doesNotContain("scenario(")
+        .contains("Builder name(String name)");
+  }
+
+  /** Generates {@code test.HelperModule} in the first round, as another annotation processor. */
+  @javax.annotation.processing.SupportedAnnotationTypes("*")
+  static final class HelperModuleProcessor extends javax.annotation.processing.AbstractProcessor {
+    private boolean done = false;
+
+    @Override
+    public javax.lang.model.SourceVersion getSupportedSourceVersion() {
+      return javax.lang.model.SourceVersion.latestSupported();
+    }
+
+    @Override
+    public boolean process(
+        java.util.Set<? extends javax.lang.model.element.TypeElement> _annotations,
+        javax.annotation.processing.RoundEnvironment _roundEnv) {
+      if (done) return false;
+      done = true;
+      try (java.io.Writer writer =
+          processingEnv.getFiler().createSourceFile("test.HelperModule").openWriter()) {
+        writer.write(
+            "package test;\n"
+                + "@dagger.Module public class HelperModule {\n"
+                + "  @dagger.Provides static Long provideLong() { return 1L; }\n"
+                + "}\n");
+      } catch (java.io.IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+      return false;
+    }
+  }
+
+  private static final javax.tools.JavaFileObject MIXED_INCLUDING_HELPER =
+      JavaFileObjects.forSourceLines(
+          "test.Mixed",
+          "package test;",
+          "import dagger.Module;",
+          "import dagger.Provides;",
+          "import dev.joss.dagger.cucumber.api.ScenarioScope;",
+          "@Module(includes = HelperModule.class)",
+          "public class Mixed {",
+          "  @Provides @jakarta.inject.Singleton static Integer count() { return 1; }",
+          "  @Provides @ScenarioScope static SomeService provide() { return new SomeService(); }",
+          "}");
+
+  private static final javax.tools.JavaFileObject COMPONENT_WITH_MIXED =
+      JavaFileObjects.forSourceLines(
+          "test.AppComponent",
+          "package test;",
+          "import dagger.Component;",
+          "import dev.joss.dagger.cucumber.api.CucumberDaggerConfiguration;",
+          "@CucumberDaggerConfiguration",
+          "@Component(modules = {test.Mixed.class})",
+          "public interface AppComponent {}");
+
+  @Test
+  void splitModuleIncludingAModuleGeneratedByAnotherProcessorWaitsForIt() throws Exception {
+    Compilation compilation =
+        javac()
+            .withProcessors(new CucumberDaggerProcessor(), new HelperModuleProcessor())
+            .compile(COMPONENT_WITH_MIXED, SOME_SERVICE, MIXED_INCLUDING_HELPER);
+
+    assertThat(compilation).succeeded();
+    org.assertj.core.api.Assertions.assertThat(
+            generated(compilation, "test.Mixed_CucumberRootBindings"))
+        .contains("HelperModule.class");
+  }
+
+  @Test
+  void includeThatNeverResolvesIsReportedInTheFinalRound() {
+    Compilation compilation = compile(COMPONENT_WITH_MIXED, SOME_SERVICE, MIXED_INCLUDING_HELPER);
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Module test.Mixed is split between the root and per-scenario components, but its"
+                + " @Module(includes = ...) names a class that does not exist.");
+  }
 }

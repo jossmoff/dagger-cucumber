@@ -56,6 +56,24 @@ final class KnownTypes {
   /** {@code dagger.MapKey} */
   final TypeElement daggerMapKey;
 
+  /** {@code dagger.Subcomponent} */
+  final TypeElement daggerSubcomponent;
+
+  /** {@code dagger.Subcomponent.Builder} */
+  final TypeElement daggerSubcomponentBuilder;
+
+  /** {@code dagger.Subcomponent.Factory} */
+  final TypeElement daggerSubcomponentFactory;
+
+  /** {@code dagger.assisted.AssistedFactory} */
+  final TypeElement daggerAssistedFactory;
+
+  /** {@code dagger.assisted.AssistedInject} */
+  final TypeElement daggerAssistedInject;
+
+  /** {@code dagger.assisted.Assisted} */
+  final TypeElement daggerAssisted;
+
   /** {@code javax.inject.Inject} - legacy injection annotation, still accepted by Dagger */
   final TypeElement javaxInject;
 
@@ -98,6 +116,12 @@ final class KnownTypes {
     daggerElementsIntoSet = elements.getTypeElement("dagger.multibindings.ElementsIntoSet");
     daggerBindsInstance = elements.getTypeElement("dagger.BindsInstance");
     daggerMapKey = elements.getTypeElement("dagger.MapKey");
+    daggerSubcomponent = elements.getTypeElement("dagger.Subcomponent");
+    daggerSubcomponentBuilder = elements.getTypeElement("dagger.Subcomponent.Builder");
+    daggerSubcomponentFactory = elements.getTypeElement("dagger.Subcomponent.Factory");
+    daggerAssistedFactory = elements.getTypeElement("dagger.assisted.AssistedFactory");
+    daggerAssistedInject = elements.getTypeElement("dagger.assisted.AssistedInject");
+    daggerAssisted = elements.getTypeElement("dagger.assisted.Assisted");
     javaxInject = elements.getTypeElement("javax.inject.Inject");
     daggerReusable = elements.getTypeElement("dagger.Reusable");
     jakartaInject = elements.getTypeElement("jakarta.inject.Inject");

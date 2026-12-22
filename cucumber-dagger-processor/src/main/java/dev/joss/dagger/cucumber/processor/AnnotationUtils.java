@@ -87,15 +87,19 @@ final class AnnotationUtils {
   }
 
   /**
-   * Returns {@code true} if the {@code Class[]}-valued attribute {@code memberName} of annotation
-   * {@code annoType} on {@code element} names a class that does not resolve yet, e.g. one that
-   * another processor generates in this round. {@link #getClassArrayValue} silently skips those.
+   * Returns the entries of the {@code Class[]}-valued attribute {@code memberName} of annotation
+   * {@code annoType} on {@code element} that do not resolve yet, e.g. classes another processor
+   * generates in a later round, rendered as javac reports them. {@link #getClassArrayValue}
+   * silently skips those.
    */
-  boolean hasUnresolvedClassValue(Element element, TypeElement annoType, String memberName) {
+  List<String> unresolvedClassValues(Element element, TypeElement annoType, String memberName) {
+    List<String> unresolved = new ArrayList<>();
     for (Object value : classArrayValues(element, annoType, memberName)) {
-      if (!(value instanceof TypeMirror mirror) || mirror.getKind() == TypeKind.ERROR) return true;
+      if (!(value instanceof TypeMirror mirror) || mirror.getKind() == TypeKind.ERROR) {
+        unresolved.add(String.valueOf(value));
+      }
     }
-    return false;
+    return unresolved;
   }
 
   /**
@@ -103,7 +107,7 @@ final class AnnotationUtils {
    * memberName} of annotation {@code annoType} on {@code element}.
    *
    * <p>Unresolvable entries - e.g. generated types that do not yet exist in round 1 - are silently
-   * skipped, preserving the existing processor behaviour; see {@link #hasUnresolvedClassValue}.
+   * skipped, preserving the existing processor behaviour; see {@link #unresolvedClassValues}.
    *
    * @return an empty list if the annotation or the attribute is absent
    */

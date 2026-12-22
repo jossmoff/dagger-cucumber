@@ -2,7 +2,8 @@ package dev.joss.dagger.cucumber.processor.pipeline;
 
 /**
  * A fluent, immutable pipeline that threads a shared context {@code C} through a sequence of {@link
- * ProcessingStep}s, short-circuiting on the first {@link StepResult#failed()}.
+ * ProcessingStep}s, short-circuiting on the first {@link StepResult#failed()} or {@link
+ * StepResult#deferred()}.
  *
  * <p>Typical usage:
  *
@@ -57,6 +58,7 @@ public final class Pipeline<C, T> {
    */
   public <U> Pipeline<C, U> pipe(ProcessingStep<C, T, U> step) {
     if (current.isFailed()) return new Pipeline<>(context, StepResult.failed());
+    if (current.isDeferred()) return new Pipeline<>(context, StepResult.deferred());
     return new Pipeline<>(context, step.execute(context, current.value()));
   }
 

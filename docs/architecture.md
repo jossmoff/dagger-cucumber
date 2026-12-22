@@ -37,7 +37,8 @@ For each user module that mixes `@ScenarioScope` with other scopes, it also emit
 |---|---|
 | `{Module}_CucumberRootBindings` | `@Module` installed on `GeneratedCucumber{Name}`, delegating to the module's non-`@ScenarioScope` bindings |
 | `{Module}_CucumberScenarioBindings` | `@Module` included by `GeneratedScopedModule`, delegating to the module's `@ScenarioScope` bindings (and unscoped bindings that depend on them) |
-| `{Module}_CucumberModuleInstance` | Holder for the single module instance shared by both halves, when the module has instance `@Provides` methods |
+| `{Module}_CucumberModuleInstance` | Holder for the module instance used by the root-side instance `@Provides` methods, created once for the root component |
+| `{Module}_CucumberScenarioModuleInstance` | Holder for the module instance used by the per-scenario instance `@Provides` methods, created once per scenario |
 
 ## Component hierarchy
 

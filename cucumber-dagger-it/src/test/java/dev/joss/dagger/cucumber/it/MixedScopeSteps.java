@@ -17,6 +17,10 @@ public final class MixedScopeSteps {
   private static final AtomicReference<MixedScopeModule.Registry> FIRST_REGISTRY =
       new AtomicReference<>();
 
+  /** Module instances seen by scenario-side bindings, to check each scenario gets its own. */
+  private static final Set<MixedScopeModule> SCENARIO_MODULES =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
   private final MixedScopeModule.Registry registry;
   private final MixedScopeModule.Basket basket;
   private final MixedScopeModule.Basket secondary;
@@ -32,6 +36,8 @@ public final class MixedScopeSteps {
   private final MixedScopeModule.Child.Builder childBuilder;
   private final int scenarioOnlyTagCount;
   private final jakarta.inject.Provider<Integer> receiptLines;
+  private final MixedScopeModule.BasketChild.Builder basketChildBuilder;
+  private final jakarta.inject.Provider<String> label;
 
   @Inject
   public MixedScopeSteps(
@@ -49,7 +55,9 @@ public final class MixedScopeSteps {
       @Named("mixedTagCount") Integer tagCount,
       MixedScopeModule.Child.Builder childBuilder,
       @Named("mixedScenarioOnlyTagCount") Integer scenarioOnlyTagCount,
-      @Named("mixedReceiptLines") jakarta.inject.Provider<Integer> receiptLines) {
+      @Named("mixedReceiptLines") jakarta.inject.Provider<Integer> receiptLines,
+      MixedScopeModule.BasketChild.Builder basketChildBuilder,
+      @Named("mixedLabel") jakarta.inject.Provider<String> label) {
     this.registry = registry;
     this.basket = basket;
     this.secondary = secondary;
@@ -65,6 +73,18 @@ public final class MixedScopeSteps {
     this.childBuilder = childBuilder;
     this.scenarioOnlyTagCount = scenarioOnlyTagCount;
     this.receiptLines = receiptLines;
+    this.basketChildBuilder = basketChildBuilder;
+    this.label = label;
+  }
+
+  @Then("the mixed module's per-scenario subcomponent sees the scenario basket")
+  public void thePerScenarioSubcomponentSeesTheScenarioBasket() {
+    assertThat(basketChildBuilder.build().basket()).isSameAs(basket);
+  }
+
+  @Then("the mixed label is {string}")
+  public void theMixedLabelIs(String expected) {
+    assertThat(label.get()).isEqualTo(expected);
   }
 
   @Then("the scenario-only tag count is {int}")
@@ -128,12 +148,17 @@ public final class MixedScopeSteps {
     assertThat(scenarioOnly.get()).isEqualTo(expected);
   }
 
-  @Then("the mixed module was constructed once with the root app config")
-  public void theMixedModuleWasConstructedOnce() {
-    assertThat(MixedScopeModule.CONSTRUCTIONS.get()).isEqualTo(1);
+  @Then("the mixed module's instances were created with the root app config")
+  public void theMixedModulesInstancesWereCreatedWithTheRootAppConfig() {
     assertThat(registry.appConfig()).isSameAs(appConfig);
     assertThat(basket.appConfig()).isSameAs(appConfig);
     assertThat(registry.prefix()).isEqualTo("mixed");
+  }
+
+  @Then("the mixed module's per-scenario bindings use a module instance of their own")
+  public void thePerScenarioBindingsUseAModuleInstanceOfTheirOwn() {
+    assertThat(basket.module()).isNotNull().isNotSameAs(registry.module());
+    assertThat(SCENARIO_MODULES.add(basket.module())).isTrue();
   }
 
   @Then("the mixed registry is the same in every scenario")

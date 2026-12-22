@@ -15,10 +15,17 @@ import javax.lang.model.type.TypeMirror;
  * @param rootMethods binding methods (declared or inherited) installed on the root wrapper
  *     component
  * @param scenarioMethods binding methods installed in the per-scenario subcomponent
- * @param constructor the constructor used to create the single shared module instance, or {@code
- *     null} if the module has no instance {@code @Provides} methods
- * @param subcomponents the {@code @Module(subcomponents = ...)} declared by the module or its
- *     superclasses, kept on the generated root-side module
+ * @param constructor the constructor used to create module instances, or {@code null} if the module
+ *     has no instance {@code @Provides} methods
+ * @param rootInstance whether a root-side binding is an instance method, so a module instance is
+ *     created once for the root component
+ * @param scenarioInstance whether a scenario-side binding is an instance method, so a module
+ *     instance is created once per scenario, as Dagger does for a module installed in a
+ *     subcomponent
+ * @param rootSubcomponents the {@code @Module(subcomponents = ...)} declared by the module or its
+ *     superclasses that stay on the root side
+ * @param scenarioSubcomponents declared subcomponents that need per-scenario bindings, declared on
+ *     the scenario side instead
  * @param listed whether the module is listed on the root component itself, rather than included by
  *     another split module
  * @param rootIncludes modules it includes that stay on the root, unchanged; included from the
@@ -34,14 +41,11 @@ record SplitModule(
     List<ExecutableElement> rootMethods,
     List<ExecutableElement> scenarioMethods,
     ExecutableElement constructor,
-    List<TypeMirror> subcomponents,
+    boolean rootInstance,
+    boolean scenarioInstance,
+    List<TypeMirror> rootSubcomponents,
+    List<TypeMirror> scenarioSubcomponents,
     boolean listed,
     List<TypeElement> rootIncludes,
     List<TypeElement> scenarioIncludes,
-    List<TypeElement> splitIncludes) {
-
-  /** Returns {@code true} if the module has instance {@code @Provides} methods. */
-  boolean needsInstance() {
-    return constructor != null;
-  }
-}
+    List<TypeElement> splitIncludes) {}

@@ -41,7 +41,9 @@ final class BuildProcessingModelStep
         ctx.annotationUtils.getClassArrayValue(
             input.rootComponent(), ctx.knownTypes.daggerComponent, "modules");
 
-    ModuleLayout.Result layout = ModuleLayout.build(ctx, userModules, input.componentBuilder());
+    ModuleLayout.Result layout =
+        ModuleLayout.build(ctx, input.rootComponent(), userModules, input.componentBuilder());
+    if (layout.deferred()) return StepResult.deferred();
     if (layout.failed()) return StepResult.failed();
 
     // Parameterized bindings (e.g. List<String>) stay injectable through Dagger, but have no class
@@ -93,7 +95,8 @@ final class BuildProcessingModelStep
             rootProvisionMethods,
             input.componentBuilder(),
             layout.splitModules(),
-            layout.splitRootScope()));
+            layout.splitRootScopes(),
+            layout.modulesNotOnRoot()));
   }
 
   /**

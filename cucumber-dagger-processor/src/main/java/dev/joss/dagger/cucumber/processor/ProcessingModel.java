@@ -4,6 +4,7 @@ import com.palantir.javapoet.TypeName;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
@@ -37,9 +38,12 @@ import javax.lang.model.type.TypeMirror;
  * @param splitModules User modules (listed, or included by another split module) that mix
  *     {@code @ScenarioScope} with other scoped bindings. Each is never installed itself; generated
  *     delegate modules install its bindings on the root and scenario sides instead.
- * @param splitRootScope the scope of a split module's scoped root-side binding (e.g. {@code
- *     Singleton}), or {@code null}. Applied to the wrapper when {@link #rootComponent()} has no
- *     scope, so those bindings, and the shared module instance, fit the root component.
+ * @param splitRootScopes the distinct scopes of scoped bindings installed on the root through split
+ *     modules (e.g. {@code Singleton}). Applied to the wrapper when {@link #rootComponent()} has no
+ *     scope, so those bindings, and the root module instances, fit the root component.
+ * @param modulesNotOnRoot modules the wrapper never installs on the root component (split modules,
+ *     and modules only installed per scenario). A setter for one of them on the user's builder is
+ *     dropped from the wrapper's builder, which Dagger would otherwise reject.
  */
 record ProcessingModel(
     TypeElement rootComponent,
@@ -52,10 +56,11 @@ record ProcessingModel(
     Map<TypeName, String> rootProvisionMethods,
     TypeElement componentBuilder,
     List<SplitModule> splitModules,
-    AnnotationMirror splitRootScope) {
+    List<AnnotationMirror> splitRootScopes,
+    Set<TypeElement> modulesNotOnRoot) {
 
-  /** Returns {@code true} if a generated split module needs a shared module instance. */
-  boolean needsModuleInstance() {
-    return splitModules.stream().anyMatch(SplitModule::needsInstance);
+  /** Returns {@code true} if a split module is instantiated once for the root component. */
+  boolean needsRootModuleInstance() {
+    return splitModules.stream().anyMatch(SplitModule::rootInstance);
   }
 }

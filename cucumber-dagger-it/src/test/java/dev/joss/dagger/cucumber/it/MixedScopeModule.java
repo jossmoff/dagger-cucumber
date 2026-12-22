@@ -4,6 +4,9 @@ import dagger.Binds;
 import dagger.Module;
 import dagger.Provides;
 import dagger.Subcomponent;
+import dagger.assisted.Assisted;
+import dagger.assisted.AssistedFactory;
+import dagger.assisted.AssistedInject;
 import dagger.multibindings.IntoSet;
 import dev.joss.dagger.cucumber.api.ScenarioScope;
 import jakarta.inject.Inject;
@@ -18,8 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * between the root and per-scenario components. It covers:
  *
  * <ul>
- *   <li>a constructor parameter ({@link AppConfig}) injected from the root component, with the
- *       module created once and shared by both halves;
+ *   <li>a constructor parameter ({@link AppConfig}) injected, with one module instance for the
+ *       root-side instance bindings and a fresh one per scenario for the scenario-side ones;
  *   <li>instance and static {@code @Provides}, qualified and unqualified, on both sides;
  *   <li>an unscoped binding used by a singleton (stays on the root side) and one that depends on a
  *       scenario binding (moves to the scenario side);
@@ -32,7 +35,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       per scenario);
  *   <li>an included module with only unscoped bindings, one of which needs the per-scenario {@link
  *       Basket} (cucumber-dagger splits that module too);
- *   <li>a {@code @Module(subcomponents = ...)} declaration, kept on the root side.
+ *   <li>{@code @Module(subcomponents = ...)} declarations: one kept on the root side, and one whose
+ *       graph needs the per-scenario {@link Basket}, declared per scenario;
+ *   <li>an unscoped binding that needs the scenario only through an {@code @AssistedFactory}.
  * </ul>
  */
 @Module(
@@ -42,23 +47,19 @@ import java.util.concurrent.atomic.AtomicInteger;
       MixedScopeModule.MixedBinds.class,
       MixedScopeModule.ReceiptLines.class
     },
-    subcomponents = MixedScopeModule.Child.class)
+    subcomponents = {MixedScopeModule.Child.class, MixedScopeModule.BasketChild.class})
 public final class MixedScopeModule {
-
-  /** Number of times this module has been constructed in the current JVM. */
-  static final AtomicInteger CONSTRUCTIONS = new AtomicInteger();
 
   private final AppConfig appConfig;
 
   MixedScopeModule(AppConfig appConfig) {
     this.appConfig = appConfig;
-    CONSTRUCTIONS.incrementAndGet();
   }
 
   @Provides
   @Singleton
   Registry provideRegistry(@Named("mixedPrefix") String prefix) {
-    return new Registry(prefix, appConfig);
+    return new Registry(prefix, appConfig, this);
   }
 
   @Provides
@@ -70,14 +71,20 @@ public final class MixedScopeModule {
   @Provides
   @ScenarioScope
   Basket provideBasket() {
-    return new Basket(appConfig);
+    return new Basket(appConfig, this);
   }
 
   @Provides
   @ScenarioScope
   @Named("mixedSecondary")
   static Basket provideSecondaryBasket(AppConfig appConfig) {
-    return new Basket(appConfig);
+    return new Basket(appConfig, null);
+  }
+
+  @Provides
+  @Named("mixedLabel")
+  static String provideLabel(LabelFactory factory) {
+    return factory.create("items:").describe();
   }
 
   @Provides
@@ -178,15 +185,21 @@ public final class MixedScopeModule {
   }
 
   /** Singleton built from the module instance's constructor argument. */
-  public record Registry(String prefix, AppConfig appConfig) {}
+  public record Registry(String prefix, AppConfig appConfig, MixedScopeModule module) {}
 
   /** Per-scenario mutable basket. */
   public static final class Basket {
     private final AppConfig appConfig;
+    private final MixedScopeModule module;
     private int items;
 
-    Basket(AppConfig appConfig) {
+    Basket(AppConfig appConfig, MixedScopeModule module) {
       this.appConfig = appConfig;
+      this.module = module;
+    }
+
+    MixedScopeModule module() {
+      return module;
     }
 
     void add() {
@@ -233,6 +246,40 @@ public final class MixedScopeModule {
     interface Builder {
       Child build();
     }
+  }
+
+  /** A user subcomponent whose graph needs the per-scenario {@link Basket}. */
+  @Subcomponent
+  public interface BasketChild {
+    Basket basket();
+
+    /** Builder for {@link BasketChild}. */
+    @Subcomponent.Builder
+    interface Builder {
+      BasketChild build();
+    }
+  }
+
+  /** Created by {@link LabelFactory}; needs the per-scenario {@link Basket}. */
+  public static final class Label {
+    private final Basket basket;
+    private final String prefix;
+
+    @AssistedInject
+    Label(Basket basket, @Assisted String prefix) {
+      this.basket = basket;
+      this.prefix = prefix;
+    }
+
+    String describe() {
+      return prefix + basket.items();
+    }
+  }
+
+  /** Assisted factory for {@link Label}. */
+  @AssistedFactory
+  public interface LabelFactory {
+    Label create(String prefix);
   }
 
   /** Unscoped, but depends on the per-scenario {@link Basket}, so it is placed per scenario. */
